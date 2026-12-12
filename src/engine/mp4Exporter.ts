@@ -12,11 +12,11 @@ import {
   type SpectrumSettings,
   type TextOverlaySettings,
 } from '../types/visualizer';
-import { sliceAudioBuffer } from './audioTrimmer';
+import { applyAudioFades, sliceAudioBuffer } from './audioTrimmer';
 import { PhotoSlideshowController } from './beatDetector';
 import { OfflineAudioAnalyzer } from './fft';
 import { injectMp4Metadata, readMp4Metadata } from './mp4Metadata';
-import { PeakTracker, renderVisualizerFrame } from './visualizerRenderer';
+import { PeakTracker, renderVisualizerFrame, type RenderCanvasContext } from './visualizerRenderer';
 
 export interface Mp4ExportParams {
   audioFile: File;
@@ -297,22 +297,36 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
 
   const isTrimmed =
     trimRange.start > 0.02 || trimRange.end < fullDecoded.duration - 0.02;
-  const activeAudioBuffer = isTrimmed
+  const slicedAudio = isTrimmed
     ? sliceAudioBuffer(fullDecoded, trimRange.start, trimRange.end)
     : fullDecoded;
+  const activeAudioBuffer = applyAudioFades(
+    slicedAudio,
+    exportSettings.audioFadeIn,
+    exportSettings.audioFadeOut
+  );
 
   const normalizedAudio = await normalizeAudioTo48kStereo(activeAudioBuffer);
   const durationSec = activeAudioBuffer.duration;
   const totalFrames = Math.max(1, Math.ceil(durationSec * fps));
 
+  const isStudioQuality = exportSettings.quality === 'studio';
   const bitrate =
     exportSettings.resolution === '1080p'
       ? fps === 60
-        ? 12_000_000
-        : 8_000_000
+        ? isStudioQuality
+          ? 16_000_000
+          : 10_000_000
+        : isStudioQuality
+          ? 11_000_000
+          : 7_500_000
       : fps === 60
-        ? 6_500_000
-        : 4_500_000;
+        ? isStudioQuality
+          ? 9_000_000
+          : 6_000_000
+        : isStudioQuality
+          ? 6_000_000
+          : 4_200_000;
 
   // 2. Probe user's local computer GPU/CPU H.264 + AAC encoders
   const [videoSupport, audioSupport] = await Promise.all([
@@ -359,10 +373,29 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
   });
   videoEncoder.configure(videoSupport.config);
 
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d', { alpha: false });
+  // Prefer GPU-friendly OffscreenCanvas when available for faster WebCodecs frame handoff
+  let renderSurface: OffscreenCanvas | HTMLCanvasElement;
+  let ctx: RenderCanvasContext | null = null;
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const off = new OffscreenCanvas(width, height);
+    const offCtx = off.getContext('2d', { alpha: false });
+    if (offCtx) {
+      renderSurface = off;
+      ctx = offCtx;
+    } else {
+      const domCanvas = document.createElement('canvas');
+      domCanvas.width = width;
+      domCanvas.height = height;
+      renderSurface = domCanvas;
+      ctx = domCanvas.getContext('2d', { alpha: false });
+    }
+  } else {
+    const domCanvas = document.createElement('canvas');
+    domCanvas.width = width;
+    domCanvas.height = height;
+    renderSurface = domCanvas;
+    ctx = domCanvas.getContext('2d', { alpha: false });
+  }
   if (!ctx) {
     throw new Error('Tidak dapat membuat kanvas render pada perangkat Anda.');
   }
@@ -410,7 +443,7 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
       );
 
       const timestampUs = Math.round((f * 1_000_000) / fps);
-      const videoFrame = new VideoFrame(canvas, {
+      const videoFrame = new VideoFrame(renderSurface, {
         timestamp: timestampUs,
         duration: frameDurationUs,
       });

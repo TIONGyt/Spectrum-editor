@@ -3,16 +3,20 @@ import {
   Pause,
   Play,
   Repeat,
+  RotateCcw,
+  RotateCw,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useRef, type PointerEvent } from 'react';
+import { useRef, type PointerEvent, type RefObject } from 'react';
 import type { AudioTrimRange, UploadedAudio } from '../types/visualizer';
 
 interface TransportBarProps {
   audio: UploadedAudio | null;
   trimRange: AudioTrimRange;
   activePhotoCount: number;
+  activeLyricText: string | null;
+  vuMeterBarRef: RefObject<HTMLDivElement | null>;
   isPlaying: boolean;
   currentTime: number;
   duration: number;
@@ -40,6 +44,8 @@ export function TransportBar({
   audio,
   trimRange,
   activePhotoCount,
+  activeLyricText,
+  vuMeterBarRef,
   isPlaying,
   currentTime,
   duration,
@@ -78,12 +84,18 @@ export function TransportBar({
     seekFromClientX(e.clientX);
   };
 
+  const skipBy = (deltaSec: number) => {
+    if (!audio) return;
+    const clamped = Math.max(trimRange.start, Math.min(trimRange.end, currentTime + deltaSec));
+    onSeek(clamped);
+  };
+
   const peaks = audio?.waveformPeaks ?? [];
 
   return (
-    <div className="bg-[#111216] border-t border-white/[0.08] px-5 py-3.5 shrink-0">
+    <div className="bg-[#111216] border-t border-white/[0.08] px-5 py-3 shrink-0">
       {/* Interactive waveform scrubber with visual cut boundaries */}
-      <div className="flex items-center gap-3.5 mb-3">
+      <div className="flex items-center gap-3.5 mb-2.5">
         <span className="font-mono text-xs text-zinc-200 tabular-nums w-14 shrink-0">
           {formatTimecode(currentTime)}
         </span>
@@ -100,8 +112,8 @@ export function TransportBar({
           onPointerMove={handlePointerMove}
           onKeyDown={(e) => {
             if (!audio) return;
-            if (e.key === 'ArrowRight') onSeek(Math.min(trimRange.end, currentTime + 3));
-            if (e.key === 'ArrowLeft') onSeek(Math.max(trimRange.start, currentTime - 3));
+            if (e.key === 'ArrowRight') skipBy(3);
+            if (e.key === 'ArrowLeft') skipBy(-3);
           }}
           className={`relative flex-1 h-9 flex items-center select-none rounded-md px-1.5 bg-white/[0.03] border border-white/[0.06] overflow-hidden ${
             audio ? 'cursor-pointer' : 'cursor-default opacity-50'
@@ -159,9 +171,20 @@ export function TransportBar({
         </span>
       </div>
 
-      {/* Transport controls + clean unboxed metadata */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
+      {/* Transport controls + live VU + clean unboxed metadata */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => skipBy(-5)}
+            disabled={!audio}
+            aria-label="Mundur 5 detik"
+            title="Mundur 5 detik"
+            className="w-8 h-9 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] disabled:opacity-30 flex items-center justify-center transition-colors cursor-pointer disabled:cursor-default"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+
           <button
             type="button"
             onClick={onTogglePlay}
@@ -178,17 +201,28 @@ export function TransportBar({
 
           <button
             type="button"
+            onClick={() => skipBy(5)}
+            disabled={!audio}
+            aria-label="Maju 5 detik"
+            title="Maju 5 detik"
+            className="w-8 h-9 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] disabled:opacity-30 flex items-center justify-center transition-colors cursor-pointer disabled:cursor-default"
+          >
+            <RotateCw className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleLoop}
             aria-label={isLooping ? 'Matikan ulangi' : 'Aktifkan ulangi'}
             title={isLooping ? 'Ulangi aktif' : 'Ulangi mati'}
-            className={`h-10 px-3 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            className={`h-9 px-2.5 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               isLooping
                 ? 'border-sky-400/50 bg-sky-400/10 text-sky-300'
                 : 'border-white/[0.08] bg-transparent text-zinc-400 hover:text-zinc-200 hover:border-white/20'
             }`}
           >
             <Repeat className="w-3.5 h-3.5" />
-            <span>Ulangi</span>
+            <span className="hidden sm:inline">Ulangi</span>
           </button>
 
           <div className="flex items-center gap-2 pl-2 border-l border-white/[0.08]">
@@ -196,7 +230,7 @@ export function TransportBar({
               type="button"
               onClick={onToggleMute}
               aria-label={isMuted ? 'Bunyikan audio' : 'Bisukan audio'}
-              className="w-9 h-9 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              className="w-8 h-9 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
             >
               {isMuted || volume === 0 ? (
                 <VolumeX className="w-4 h-4" />
@@ -212,32 +246,49 @@ export function TransportBar({
               step={0.01}
               value={isMuted ? 0 : volume}
               onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
-              className="studio-slider w-24"
+              className="studio-slider w-20"
               style={{
                 background: `linear-gradient(to right, #e4e4e7 0%, #e4e4e7 ${
                   (isMuted ? 0 : volume) * 100
                 }%, rgba(255,255,255,0.14) ${(isMuted ? 0 : volume) * 100}%, rgba(255,255,255,0.14) 100%)`,
               }}
             />
+            {/* Compact zero-re-render live VU meter */}
+            <div
+              aria-hidden="true"
+              className="hidden md:block w-14 h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
+            >
+              <div
+                ref={vuMeterBarRef}
+                className="h-full rounded-full bg-gradient-to-r from-sky-400 via-emerald-400 to-amber-300"
+                style={{ width: '0%' }}
+              />
+            </div>
           </div>
         </div>
 
-        {/* Clean unboxed metadata + Fullscreen trigger */}
-        <div className="flex items-center gap-4 min-w-0">
-          <div className="hidden sm:flex items-center gap-2 text-xs text-zinc-400 truncate max-w-[400px]">
-            <span className="font-mono tabular-nums text-zinc-300 shrink-0">
-              {activePhotoCount} foto aktif
-            </span>
-            <span aria-hidden="true" className="text-zinc-600">·</span>
-            <span className="truncate text-zinc-300">
-              {audio ? audio.name : 'Belum ada audio'}
-            </span>
-            {isTrimmed && (
+        {/* Clean unboxed metadata / active lyric preview + Fullscreen trigger */}
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="hidden sm:flex items-center gap-2 text-xs text-zinc-400 truncate max-w-[380px]">
+            {activeLyricText ? (
+              <span className="truncate text-sky-300 font-medium">{activeLyricText}</span>
+            ) : (
               <>
-                <span aria-hidden="true" className="text-zinc-600">·</span>
-                <span className="font-mono tabular-nums text-amber-300 shrink-0">
-                  Potong {formatTimecode(trimRange.start)}–{formatTimecode(trimRange.end)}
+                <span className="font-mono tabular-nums text-zinc-300 shrink-0">
+                  {activePhotoCount} foto aktif
                 </span>
+                <span aria-hidden="true" className="text-zinc-600">·</span>
+                <span className="truncate text-zinc-300">
+                  {audio ? audio.name : 'Belum ada audio'}
+                </span>
+                {isTrimmed && (
+                  <>
+                    <span aria-hidden="true" className="text-zinc-600">·</span>
+                    <span className="font-mono tabular-nums text-amber-300 shrink-0">
+                      {formatTimecode(trimRange.start)}–{formatTimecode(trimRange.end)}
+                    </span>
+                  </>
+                )}
               </>
             )}
           </div>

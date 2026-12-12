@@ -7,7 +7,7 @@ import { createTrimmedAudioFile, exportCleanedAudioWav } from './engine/audioTri
 import { PhotoSlideshowController } from './engine/beatDetector';
 import { detectClientHardware } from './engine/clientHardware';
 import { extractWaveformOverview, FFT_SIZE } from './engine/fft';
-import { parseLyricsText } from './engine/lyricsParser';
+import { getActiveLyricAt, parseLyricsText } from './engine/lyricsParser';
 import { exportVisualizerToMp4, type Mp4ExportResult } from './engine/mp4Exporter';
 import {
   loadPersonalAudios,
@@ -36,9 +36,19 @@ import {
   type PersonalPhotoItem,
   type SongMetadata,
   type SpectrumSettings,
+  type StylePresetFile,
   type TextOverlaySettings,
   type UploadedAudio,
 } from './types/visualizer';
+
+interface EditableSnapshot {
+  spectrum: SpectrumSettings;
+  backdrop: BackdropSettings;
+  textOverlay: TextOverlaySettings;
+  lyrics: LyricsSettings;
+  songMetadata: SongMetadata;
+  exportSettings: ExportSettings;
+}
 
 const IDLE_EXPORT_PROGRESS: ExportProgress = {
   stage: 'idle',
@@ -110,10 +120,12 @@ export default function App() {
 
   const stageContainerRef = useRef<HTMLDivElement>(null);
   const bassMeterBarRef = useRef<HTMLDivElement>(null);
+  const vuMeterBarRef = useRef<HTMLDivElement>(null);
   const slideshowControllerRef = useRef<PhotoSlideshowController>(new PhotoSlideshowController());
   const photoInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const lyricsInputRef = useRef<HTMLInputElement>(null);
+  const presetInputRef = useRef<HTMLInputElement>(null);
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -124,7 +136,77 @@ export default function App() {
   const exportObjectUrlRef = useRef<string | null>(null);
   const hydratedRef = useRef(false);
 
+  // Coalesced Undo / Redo History Stack for non-destructive experimentation
+  const historyPastRef = useRef<EditableSnapshot[]>([]);
+  const historyFutureRef = useRef<EditableSnapshot[]>([]);
+  const lastHistoryPushAtRef = useRef<number>(0);
+  const [historyCounts, setHistoryCounts] = useState({ past: 0, future: 0 });
+
+  const snapshotCurrent = useCallback(
+    (): EditableSnapshot => ({
+      spectrum,
+      backdrop,
+      textOverlay,
+      lyrics,
+      songMetadata,
+      exportSettings,
+    }),
+    [backdrop, exportSettings, lyrics, songMetadata, spectrum, textOverlay]
+  );
+
+  const recordHistoryPoint = useCallback(() => {
+    const now = performance.now();
+    // Coalesce continuous slider drags within 450ms into a single clean undo step
+    if (now - lastHistoryPushAtRef.current > 450) {
+      historyPastRef.current.push(snapshotCurrent());
+      if (historyPastRef.current.length > 40) {
+        historyPastRef.current.shift();
+      }
+      historyFutureRef.current = [];
+      setHistoryCounts({ past: historyPastRef.current.length, future: 0 });
+    }
+    lastHistoryPushAtRef.current = now;
+  }, [snapshotCurrent]);
+
+  const applySnapshot = useCallback((snap: EditableSnapshot) => {
+    setSpectrum(snap.spectrum);
+    setBackdrop(snap.backdrop);
+    setTextOverlay(snap.textOverlay);
+    setLyrics(snap.lyrics);
+    setSongMetadata(snap.songMetadata);
+    setExportSettings(snap.exportSettings);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const prev = historyPastRef.current.pop();
+    if (!prev) return;
+    historyFutureRef.current.push(snapshotCurrent());
+    applySnapshot(prev);
+    lastHistoryPushAtRef.current = 0;
+    setHistoryCounts({
+      past: historyPastRef.current.length,
+      future: historyFutureRef.current.length,
+    });
+  }, [applySnapshot, snapshotCurrent]);
+
+  const handleRedo = useCallback(() => {
+    const next = historyFutureRef.current.pop();
+    if (!next) return;
+    historyPastRef.current.push(snapshotCurrent());
+    applySnapshot(next);
+    lastHistoryPushAtRef.current = 0;
+    setHistoryCounts({
+      past: historyPastRef.current.length,
+      future: historyFutureRef.current.length,
+    });
+  }, [applySnapshot, snapshotCurrent]);
+
   const parsedLyrics = useMemo(() => parseLyricsText(lyrics.rawText), [lyrics.rawText]);
+  const activeLyricText = useMemo(() => {
+    if (!lyrics.enabled || parsedLyrics.length === 0) return null;
+    const active = getActiveLyricAt(parsedLyrics, currentTime, lyrics.timeOffset);
+    return active ? active.current.text : null;
+  }, [currentTime, lyrics.enabled, lyrics.timeOffset, parsedLyrics]);
 
   const loadImageElement = useCallback(
     (id: string, url: string): Promise<HTMLImageElement | null> => {
@@ -679,7 +761,9 @@ export default function App() {
         audio.file,
         trimRange.start,
         trimRange.end,
-        songMetadata
+        songMetadata,
+        exportSettings.audioFadeIn,
+        exportSettings.audioFadeOut
       );
       const url = URL.createObjectURL(blob);
       triggerDirectUserDownload(url, filename);
@@ -689,7 +773,59 @@ export default function App() {
     } finally {
       setIsExportingCleanWav(false);
     }
-  }, [audio, isExportingCleanWav, songMetadata, trimRange.end, trimRange.start]);
+  }, [
+    audio,
+    exportSettings.audioFadeIn,
+    exportSettings.audioFadeOut,
+    isExportingCleanWav,
+    songMetadata,
+    trimRange.end,
+    trimRange.start,
+  ]);
+
+  const handleExportStylePreset = useCallback(() => {
+    const preset: StylePresetFile = {
+      schema: 'pasv-style-preset-v1',
+      exportedAt: new Date().toISOString(),
+      spectrum,
+      backdrop,
+      textOverlay,
+      lyricsStyle: {
+        position: lyrics.position,
+        fontSize: lyrics.fontSize,
+        color: lyrics.color,
+        showBackdrop: lyrics.showBackdrop,
+      },
+    };
+    const blob = new Blob([JSON.stringify(preset, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    triggerDirectUserDownload(url, 'preset-gaya-visualizer.json');
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+  }, [backdrop, lyrics.color, lyrics.fontSize, lyrics.position, lyrics.showBackdrop, spectrum, textOverlay]);
+
+  const handlePresetFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const data = JSON.parse(text) as Partial<StylePresetFile>;
+        if (!data || data.schema !== 'pasv-style-preset-v1') {
+          setNotice('File preset tidak dikenali. Pilih file .json hasil Simpan Preset.');
+          return;
+        }
+        recordHistoryPoint();
+        if (data.spectrum) setSpectrum({ ...DEFAULT_SPECTRUM_SETTINGS, ...data.spectrum });
+        if (data.backdrop) setBackdrop({ ...DEFAULT_BACKDROP_SETTINGS, ...data.backdrop });
+        if (data.textOverlay) setTextOverlay({ ...DEFAULT_TEXT_OVERLAY, ...data.textOverlay });
+        if (data.lyricsStyle) {
+          setLyrics((prev) => ({ ...prev, ...data.lyricsStyle }));
+        }
+        setNotice(null);
+      } catch {
+        setNotice('Gagal membaca file preset.');
+      }
+    },
+    [recordHistoryPoint]
+  );
 
   const handleTogglePlay = useCallback(async () => {
     const audioEl = audioElRef.current;
@@ -769,19 +905,33 @@ export default function App() {
     [handleAudioFile, handleLyricsFile, importPhotos]
   );
 
-  // Keyboard shortcuts: Space (Play/Pause), M (Mute), F (Fullscreen)
+  // Keyboard shortcuts: Ctrl/Cmd+Z (Undo), Ctrl/Cmd+Shift+Z or Ctrl+Y (Redo), Space (Play/Pause), M (Mute), F (Fullscreen)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (
+      const isEditingField = Boolean(
         target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
+
+      if ((e.ctrlKey || e.metaKey) && !isEditingField) {
+        if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          handleUndo();
+          return;
+        }
+        if ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y') {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
       }
+
+      if (isEditingField) return;
+
       if (e.code === 'Space' && audio) {
         e.preventDefault();
         handleTogglePlay();
@@ -794,7 +944,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [audio, handleToggleFullscreen, handleTogglePlay]);
+  }, [audio, handleRedo, handleToggleFullscreen, handleTogglePlay, handleUndo]);
 
   const handleStartExport = useCallback(async () => {
     if (!audio) {
@@ -908,9 +1058,15 @@ export default function App() {
     e.target.value = '';
   };
 
+  const onPresetInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) void handlePresetFile(file);
+    e.target.value = '';
+  };
+
   return (
     <div className="h-screen w-screen overflow-hidden bg-[#09090B] text-zinc-100 flex flex-col">
-      {/* Hidden multi-photo, audio, and lyrics file inputs */}
+      {/* Hidden multi-photo, audio, lyrics, and style preset file inputs */}
       <input
         ref={photoInputRef}
         type="file"
@@ -931,6 +1087,13 @@ export default function App() {
         type="file"
         accept=".txt,.sub,.lrc,.srt,.vtt,text/plain"
         onChange={onLyricsInputChange}
+        className="hidden"
+      />
+      <input
+        ref={presetInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={onPresetInputChange}
         className="hidden"
       />
       <audio
@@ -995,6 +1158,7 @@ export default function App() {
             audioElRef={audioElRef}
             slideshowControllerRef={slideshowControllerRef}
             bassMeterBarRef={bassMeterBarRef}
+            vuMeterBarRef={vuMeterBarRef}
             photoImages={activePhotoImages}
             analyser={analyserRef.current}
             audioSampleRate={audio?.sampleRate ?? 44100}
@@ -1009,6 +1173,18 @@ export default function App() {
             lyricsSettings={lyrics}
             aspectRatio={exportSettings.aspectRatio}
             isFullscreen={isFullscreen}
+            canUndo={historyCounts.past > 0}
+            canRedo={historyCounts.future > 0}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onChangeAspectRatio={(aspectRatio) => {
+              recordHistoryPoint();
+              setExportSettings((prev) => ({ ...prev, aspectRatio }));
+            }}
+            onMoveSpectrumPosition={(positionX, positionY) => {
+              recordHistoryPoint();
+              setSpectrum((prev) => ({ ...prev, positionX, positionY }));
+            }}
             onTogglePlay={handleTogglePlay}
             onExitFullscreen={handleToggleFullscreen}
             onDropFiles={handleDropFiles}
@@ -1020,6 +1196,8 @@ export default function App() {
             audio={audio}
             trimRange={trimRange}
             activePhotoCount={activePhotoImages.length}
+            activeLyricText={activeLyricText}
+            vuMeterBarRef={vuMeterBarRef}
             isPlaying={isPlaying}
             currentTime={currentTime}
             duration={duration}
@@ -1038,7 +1216,7 @@ export default function App() {
           />
         </div>
 
-        {/* Right Streamlined Inspector */}
+        {/* Right Modular Studio Inspector */}
         <ControlSidebar
           activeTab={activeTab}
           onSelectTab={setActiveTab}
@@ -1075,19 +1253,46 @@ export default function App() {
           onUpdateTrimRange={handleUpdateTrimRange}
           onApplyPermanentCut={handleApplyPermanentCut}
           onResetTrim={handleResetTrim}
-          onUpdateSongMetadata={(patch) => setSongMetadata((prev) => ({ ...prev, ...patch }))}
+          onUpdateSongMetadata={(patch) => {
+            recordHistoryPoint();
+            setSongMetadata((prev) => ({ ...prev, ...patch }));
+          }}
           onDownloadCleanAudio={handleDownloadCleanAudio}
           onPickLyricsFile={() => lyricsInputRef.current?.click()}
-          onUpdateLyrics={(patch) => setLyrics((prev) => ({ ...prev, ...patch }))}
-          onClearLyrics={() => setLyrics(DEFAULT_LYRICS_SETTINGS)}
-          onUpdateSpectrum={(patch) => setSpectrum((prev) => ({ ...prev, ...patch }))}
-          onResetSpectrum={() => setSpectrum(DEFAULT_SPECTRUM_SETTINGS)}
-          onUpdateBackdrop={(patch) => setBackdrop((prev) => ({ ...prev, ...patch }))}
-          onResetBackdrop={() => setBackdrop(DEFAULT_BACKDROP_SETTINGS)}
-          onUpdateTextOverlay={(patch) => setTextOverlay((prev) => ({ ...prev, ...patch }))}
-          onUpdateExportSettings={(patch) =>
-            setExportSettings((prev) => ({ ...prev, ...patch }))
-          }
+          onUpdateLyrics={(patch) => {
+            recordHistoryPoint();
+            setLyrics((prev) => ({ ...prev, ...patch }));
+          }}
+          onClearLyrics={() => {
+            recordHistoryPoint();
+            setLyrics(DEFAULT_LYRICS_SETTINGS);
+          }}
+          onUpdateSpectrum={(patch) => {
+            recordHistoryPoint();
+            setSpectrum((prev) => ({ ...prev, ...patch }));
+          }}
+          onResetSpectrum={() => {
+            recordHistoryPoint();
+            setSpectrum(DEFAULT_SPECTRUM_SETTINGS);
+          }}
+          onUpdateBackdrop={(patch) => {
+            recordHistoryPoint();
+            setBackdrop((prev) => ({ ...prev, ...patch }));
+          }}
+          onResetBackdrop={() => {
+            recordHistoryPoint();
+            setBackdrop(DEFAULT_BACKDROP_SETTINGS);
+          }}
+          onUpdateTextOverlay={(patch) => {
+            recordHistoryPoint();
+            setTextOverlay((prev) => ({ ...prev, ...patch }));
+          }}
+          onExportStylePreset={handleExportStylePreset}
+          onImportStylePreset={() => presetInputRef.current?.click()}
+          onUpdateExportSettings={(patch) => {
+            recordHistoryPoint();
+            setExportSettings((prev) => ({ ...prev, ...patch }));
+          }}
           onStartExport={handleStartExport}
           onCancelExport={handleCancelExport}
           onDownloadExport={handleDownloadExport}

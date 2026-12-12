@@ -10,6 +10,40 @@ import type {
 import type { SlideshowRenderState } from './beatDetector';
 import { getActiveLyricAt } from './lyricsParser';
 
+export type RenderCanvasContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+/**
+ * Precomputed deterministic ambient particle seeds so live 60fps preview
+ * and offline MP4 export render identical floating bokeh particles frame-for-frame.
+ */
+interface ParticleSeed {
+  x0: number;
+  y0: number;
+  speedY: number;
+  driftAmp: number;
+  driftFreq: number;
+  phase: number;
+  size: number;
+  alpha: number;
+}
+
+const PARTICLE_SEEDS: ParticleSeed[] = Array.from({ length: 100 }, (_, i) => {
+  const s1 = Math.sin(i * 12.9898 + 1.23) * 43758.5453;
+  const s2 = Math.sin(i * 78.233 + 4.56) * 28461.1234;
+  const s3 = Math.sin(i * 39.425 + 7.89) * 19384.6543;
+  const frac = (n: number) => n - Math.floor(n);
+  return {
+    x0: frac(s1),
+    y0: frac(s2),
+    speedY: 0.022 + frac(s3) * 0.055,
+    driftAmp: 0.012 + frac(s1 * 1.7) * 0.028,
+    driftFreq: 0.35 + frac(s2 * 1.3) * 0.85,
+    phase: frac(s3 * 2.1) * Math.PI * 2,
+    size: 1.4 + frac(s1 * 2.9) * 3.4,
+    alpha: 0.16 + frac(s2 * 3.1) * 0.44,
+  };
+});
+
 /**
  * Stateful peak-hold tracker so bars and equalizer LED caps fall smoothly with gravity
  * in both live 60fps preview and deterministic offline MP4 export.
@@ -99,7 +133,7 @@ function buildFilterString(
  * Draws a single photo cover-fitted to the canvas with zoom, translation, rotation, opacity, and filter.
  */
 function drawSinglePhotoLayer(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderCanvasContext,
   width: number,
   height: number,
   photo: HTMLImageElement,
@@ -155,7 +189,7 @@ function drawSinglePhotoLayer(
  * color grading, and beat-synced photo transitions.
  */
 function drawBackdropWithTransitions(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderCanvasContext,
   width: number,
   height: number,
   photos: HTMLImageElement[],
@@ -378,7 +412,7 @@ function drawBackdropWithTransitions(
 }
 
 function drawRoundedRect(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderCanvasContext,
   x: number,
   y: number,
   w: number,
@@ -400,7 +434,7 @@ function drawRoundedRect(
 }
 
 function drawBarsStyle(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderCanvasContext,
   width: number,
   height: number,
   frame: AudioFrameData,
@@ -471,7 +505,7 @@ function drawBarsStyle(
 }
 
 function drawCircularStyle(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderCanvasContext,
   width: number,
   height: number,
   frame: AudioFrameData,
@@ -579,7 +613,7 @@ function drawCircularStyle(
 }
 
 function drawWaveformStyle(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderCanvasContext,
   width: number,
   height: number,
   frame: AudioFrameData,
@@ -680,7 +714,7 @@ function drawWaveformStyle(
 }
 
 function drawEqualizerStyle(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderCanvasContext,
   width: number,
   height: number,
   frame: AudioFrameData,
@@ -759,8 +793,202 @@ function drawEqualizerStyle(
   ctx.restore();
 }
 
+function drawMirrorBarsStyle(
+  ctx: RenderCanvasContext,
+  width: number,
+  height: number,
+  frame: AudioFrameData,
+  spec: SpectrumSettings,
+  peaks: PeakTracker,
+  dt: number,
+  scaleFactor: number
+): void {
+  const isPortrait = height > width;
+  const barCount = isPortrait ? 44 : 64;
+  const totalWidth = width * (isPortrait ? 0.86 : 0.8) * spec.size;
+  const maxHalfH = Math.min(width, height) * 0.25 * spec.height;
+  const cx = (spec.positionX / 100) * width;
+  const cy = (spec.positionY / 100) * height;
+  const startX = cx - totalWidth / 2;
+
+  const slotWidth = totalWidth / barCount;
+  const barWidth = Math.max(2 * scaleFactor, slotWidth * 0.62);
+  const gapOffset = (slotWidth - barWidth) / 2;
+
+  const grad = ctx.createLinearGradient(0, cy - maxHalfH, 0, cy + maxHalfH);
+  grad.addColorStop(0, spec.secondaryColor);
+  grad.addColorStop(0.5, spec.primaryColor);
+  grad.addColorStop(1, spec.secondaryColor);
+
+  ctx.save();
+  ctx.globalAlpha = spec.opacity;
+
+  // Crisp luminous center horizon axis
+  ctx.fillStyle = rgba(spec.secondaryColor, 0.32);
+  ctx.fillRect(startX, cy - 0.75 * scaleFactor, totalWidth, Math.max(1, 1.5 * scaleFactor));
+
+  const bandsLen = frame.bands.length;
+  const halfBars = barCount / 2;
+
+  for (let i = 0; i < barCount; i++) {
+    // Symmetrical center-out bass-to-treble mirror
+    const distFromCenter = Math.abs(i - (halfBars - 0.5)) / halfBars;
+    const bandIdx = Math.min(bandsLen - 1, Math.floor(distFromCenter * (bandsLen * 0.85)));
+    const raw = Math.min(1, frame.bands[bandIdx] * spec.sensitivity);
+    const shaped = Math.pow(raw, 1.12);
+    const peakVal = peaks.update(i, shaped, dt);
+
+    const halfH = Math.max(2.5 * scaleFactor, shaped * maxHalfH);
+    const x = startX + i * slotWidth + gapOffset;
+
+    ctx.shadowColor = spec.primaryColor;
+    ctx.shadowBlur = spec.glow * scaleFactor;
+    ctx.fillStyle = grad;
+    drawRoundedRect(ctx, x, cy - halfH, barWidth, halfH * 2, barWidth * 0.45);
+    ctx.fill();
+
+    // Floating mirror peak caps (top & bottom)
+    const capH = Math.max(2 * scaleFactor, 2.6 * scaleFactor);
+    const capDist = Math.max(halfH + 4 * scaleFactor, peakVal * maxHalfH + 5 * scaleFactor);
+    ctx.shadowBlur = spec.glow * 0.55 * scaleFactor;
+    ctx.fillStyle = spec.secondaryColor;
+    drawRoundedRect(ctx, x, cy - capDist - capH, barWidth, capH, capH * 0.5);
+    ctx.fill();
+    drawRoundedRect(ctx, x, cy + capDist, barWidth, capH, capH * 0.5);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawOrbitalStyle(
+  ctx: RenderCanvasContext,
+  width: number,
+  height: number,
+  frame: AudioFrameData,
+  spec: SpectrumSettings,
+  scaleFactor: number,
+  timeSec: number
+): void {
+  const minDim = Math.min(width, height);
+  const cx = (spec.positionX / 100) * width;
+  const cy = (spec.positionY / 100) * height;
+  const baseR = minDim * 0.18 * spec.size;
+  const bassPulse = frame.bass * 20 * spec.sensitivity * scaleFactor;
+  const radius = baseR + bassPulse;
+  const maxAmp = minDim * 0.16 * spec.height * spec.size;
+  const points = 72;
+  const bandsLen = frame.bands.length;
+
+  ctx.save();
+  ctx.globalAlpha = spec.opacity;
+
+  // Ambient inner bass halo
+  const halo = ctx.createRadialGradient(cx, cy, radius * 0.45, cx, cy, radius + maxAmp * 1.15);
+  halo.addColorStop(0, rgba(spec.primaryColor, 0.02));
+  halo.addColorStop(0.55, rgba(spec.primaryColor, 0.12 + frame.bass * 0.16));
+  halo.addColorStop(1, rgba(spec.primaryColor, 0));
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius + maxAmp * 1.15, 0, Math.PI * 2);
+  ctx.fill();
+
+  const drawHarmonicLoop = (
+    phaseSpeed: number,
+    ampScale: number,
+    stroke: string,
+    lw: number,
+    glowScale: number
+  ) => {
+    const rot = timeSec * phaseSpeed;
+    const coords: [number, number][] = [];
+    for (let i = 0; i < points; i++) {
+      const mirror = i < points / 2 ? i : points - i;
+      const bIdx = Math.min(bandsLen - 1, Math.floor((mirror / (points / 2)) * (bandsLen * 0.82)));
+      const level = Math.min(1, frame.bands[bIdx] * spec.sensitivity);
+      const r = radius + Math.pow(level, 1.1) * maxAmp * ampScale;
+      const angle = (i / points) * Math.PI * 2 - Math.PI / 2 + rot;
+      coords.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
+    }
+
+    ctx.shadowColor = spec.primaryColor;
+    ctx.shadowBlur = spec.glow * glowScale * scaleFactor;
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    for (let i = 0; i < points; i++) {
+      const curr = coords[i];
+      const next = coords[(i + 1) % points];
+      const midX = (curr[0] + next[0]) * 0.5;
+      const midY = (curr[1] + next[1]) * 0.5;
+      if (i === 0) {
+        const prev = coords[points - 1];
+        ctx.moveTo((prev[0] + curr[0]) * 0.5, (prev[1] + curr[1]) * 0.5);
+      }
+      ctx.quadraticCurveTo(curr[0], curr[1], midX, midY);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  };
+
+  drawHarmonicLoop(-0.22, 0.72, rgba(spec.primaryColor, 0.45), 2.2 * scaleFactor, 0.6);
+  drawHarmonicLoop(0.16, 1.0, spec.primaryColor, 3.2 * scaleFactor, 1.1);
+  drawHarmonicLoop(0.16, 1.0, rgba(spec.secondaryColor, 0.9), 1.3 * scaleFactor, 0.3);
+
+  // Orbiting bass energy nodes
+  const nodeCount = 12;
+  ctx.shadowColor = spec.secondaryColor;
+  ctx.shadowBlur = spec.glow * 0.8 * scaleFactor;
+  ctx.fillStyle = spec.secondaryColor;
+  for (let i = 0; i < nodeCount; i++) {
+    const bIdx = Math.min(bandsLen - 1, Math.floor((i / nodeCount) * (bandsLen * 0.6)));
+    const level = Math.min(1, frame.bands[bIdx] * spec.sensitivity);
+    const angle = (i / nodeCount) * Math.PI * 2 + timeSec * 0.35;
+    const nodeR = radius + (0.28 + level * 0.95) * maxAmp;
+    const dotSize = (2.2 + level * 3.2) * scaleFactor;
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(angle) * nodeR, cy + Math.sin(angle) * nodeR, dotSize, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawAmbientParticles(
+  ctx: RenderCanvasContext,
+  width: number,
+  height: number,
+  backdrop: BackdropSettings,
+  frame: AudioFrameData,
+  specColor: string,
+  timeSec: number,
+  scaleFactor: number
+): void {
+  if (!backdrop.particles) return;
+  const count = Math.max(12, Math.min(PARTICLE_SEEDS.length, Math.round(backdrop.particleDensity)));
+  const bassBoost = 1 + frame.bass * 1.45;
+
+  ctx.save();
+  for (let i = 0; i < count; i++) {
+    const p = PARTICLE_SEEDS[i];
+    const yNorm = 1 - ((p.y0 + timeSec * p.speedY * (1 + frame.energy * 0.55)) % 1);
+    const xNorm =
+      (p.x0 + Math.sin(timeSec * p.driftFreq + p.phase) * p.driftAmp + 1) % 1;
+    const x = xNorm * width;
+    const y = yNorm * height;
+    const r = p.size * scaleFactor * (0.85 + frame.bass * 0.45);
+    const alpha = Math.min(0.85, p.alpha * bassBoost);
+
+    ctx.fillStyle = i % 3 === 0 ? rgba(specColor, alpha) : `rgba(244, 244, 245, ${alpha.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawTextOverlay(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderCanvasContext,
   width: number,
   height: number,
   overlay: TextOverlaySettings,
@@ -804,7 +1032,7 @@ function drawTextOverlay(
 }
 
 function wrapCanvasText(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderCanvasContext,
   text: string,
   maxWidth: number
 ): string[] {
@@ -827,7 +1055,7 @@ function wrapCanvasText(
 }
 
 function drawTimedLyrics(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderCanvasContext,
   width: number,
   height: number,
   lyricLines: LyricLine[],
@@ -908,7 +1136,7 @@ function drawTimedLyrics(
  * and offline frame-by-frame HD MP4 export (720p / 1080p, 16:9 / 9:16 / 1:1).
  */
 export function renderVisualizerFrame(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderCanvasContext,
   width: number,
   height: number,
   photos: HTMLImageElement[],
@@ -927,14 +1155,30 @@ export function renderVisualizerFrame(
   const scaleFactor = Math.min(width, height) / 720;
 
   drawBackdropWithTransitions(ctx, width, height, photos, backdrop, slideshow, scaleFactor);
+  drawAmbientParticles(
+    ctx,
+    width,
+    height,
+    backdrop,
+    frame,
+    spectrum.primaryColor,
+    timeSec,
+    scaleFactor
+  );
 
   if (spectrum.enabled) {
     switch (spectrum.style) {
       case 'bars':
         drawBarsStyle(ctx, width, height, frame, spectrum, peaks, dt, scaleFactor);
         break;
+      case 'mirror-bars':
+        drawMirrorBarsStyle(ctx, width, height, frame, spectrum, peaks, dt, scaleFactor);
+        break;
       case 'circular':
         drawCircularStyle(ctx, width, height, frame, spectrum, peaks, dt, scaleFactor, timeSec);
+        break;
+      case 'orbital':
+        drawOrbitalStyle(ctx, width, height, frame, spectrum, scaleFactor, timeSec);
         break;
       case 'waveform':
         drawWaveformStyle(ctx, width, height, frame, spectrum, scaleFactor);

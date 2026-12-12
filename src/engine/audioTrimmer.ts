@@ -44,6 +44,52 @@ export function sliceAudioBuffer(
 }
 
 /**
+ * Applies smooth musical cosine fade-in / fade-out envelopes to a cloned AudioBuffer.
+ */
+export function applyAudioFades(
+  source: AudioBuffer,
+  fadeInSec: number,
+  fadeOutSec: number
+): AudioBuffer {
+  const safeIn = Math.max(0, Math.min(source.duration * 0.45, fadeInSec));
+  const safeOut = Math.max(0, Math.min(source.duration * 0.45, fadeOutSec));
+  if (safeIn <= 0.01 && safeOut <= 0.01) return source;
+
+  const sampleRate = source.sampleRate;
+  const numChannels = source.numberOfChannels;
+  const length = source.length;
+  const out = new AudioBuffer({ length, numberOfChannels: numChannels, sampleRate });
+
+  const inSamples = Math.min(length, Math.floor(safeIn * sampleRate));
+  const outSamples = Math.min(length, Math.floor(safeOut * sampleRate));
+
+  for (let ch = 0; ch < numChannels; ch++) {
+    const src = source.getChannelData(ch);
+    const dst = out.getChannelData(ch);
+    dst.set(src);
+
+    if (inSamples > 0) {
+      for (let i = 0; i < inSamples; i++) {
+        const t = i / inSamples;
+        const gain = 0.5 - 0.5 * Math.cos(Math.PI * t);
+        dst[i] *= gain;
+      }
+    }
+
+    if (outSamples > 0) {
+      const start = length - outSamples;
+      for (let i = 0; i < outSamples; i++) {
+        const t = i / outSamples;
+        const gain = 0.5 + 0.5 * Math.cos(Math.PI * t);
+        dst[start + i] *= gain;
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
  * Encodes an AudioBuffer into a standard lossless 16-bit stereo/mono PCM WAV Blob locally in browser.
  */
 export function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
@@ -128,7 +174,9 @@ export async function exportCleanedAudioWav(
   sourceFile: File,
   startSec: number,
   endSec: number,
-  metadata: SongMetadata
+  metadata: SongMetadata,
+  fadeInSec = 0,
+  fadeOutSec = 0
 ): Promise<{ blob: Blob; filename: string }> {
   const arrBuf = await sourceFile.arrayBuffer();
   const ctx = new AudioContext();
@@ -140,7 +188,8 @@ export async function exportCleanedAudioWav(
   }
 
   const isTrimmed = startSec > 0.02 || endSec < decoded.duration - 0.02;
-  const active = isTrimmed ? sliceAudioBuffer(decoded, startSec, endSec) : decoded;
+  const sliced = isTrimmed ? sliceAudioBuffer(decoded, startSec, endSec) : decoded;
+  const active = applyAudioFades(sliced, fadeInSec, fadeOutSec);
   const rawWav = audioBufferToWavBlob(active);
   const taggedWav = await appendWavInfoMetadata(rawWav, metadata);
 

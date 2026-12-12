@@ -1,4 +1,10 @@
-export type SpectrumStyle = 'bars' | 'circular' | 'waveform' | 'equalizer';
+export type SpectrumStyle =
+  | 'bars'
+  | 'mirror-bars'
+  | 'circular'
+  | 'orbital'
+  | 'waveform'
+  | 'equalizer';
 
 export type InspectorTab = 'media' | 'effects' | 'spectrum' | 'lyrics' | 'export';
 
@@ -6,6 +12,7 @@ export type ExportResolution = '720p' | '1080p';
 export type ExportFps = 30 | 60;
 export type AspectRatio = '16:9' | '9:16' | '1:1';
 export type EncoderMode = 'auto' | 'gpu' | 'cpu';
+export type ExportQuality = 'standard' | 'studio';
 
 export type TransitionStyle = 'zoom-pop' | 'crossfade' | 'slide' | 'flash-cut' | 'blur-whip';
 
@@ -82,6 +89,9 @@ export interface BackdropSettings {
   bassZoomStrength: number; // 0 to 40 (% extra zoom at peak bass)
   bassShake: number; // 0 to 100 (% intensity)
   bassFlash: number; // 0 to 60 (% extra brightness pulse on bass hits)
+  // Bass-reactive ambient particles
+  particles: boolean;
+  particleDensity: number; // 15 to 100
   // Multi-photo bass-beat transition engine
   autoSwitchOnBass: boolean;
   transitionStyle: TransitionStyle;
@@ -102,6 +112,18 @@ export interface ExportSettings {
   fps: ExportFps;
   aspectRatio: AspectRatio;
   encoderMode: EncoderMode;
+  quality: ExportQuality;
+  audioFadeIn: number; // 0 to 5 seconds
+  audioFadeOut: number; // 0 to 5 seconds
+}
+
+export interface StylePresetFile {
+  schema: 'pasv-style-preset-v1';
+  exportedAt: string;
+  spectrum: SpectrumSettings;
+  backdrop: BackdropSettings;
+  textOverlay: TextOverlaySettings;
+  lyricsStyle: Pick<LyricsSettings, 'position' | 'fontSize' | 'color' | 'showBackdrop'>;
 }
 
 export interface ExportProgress {
@@ -255,6 +277,8 @@ export const DEFAULT_BACKDROP_SETTINGS: BackdropSettings = {
   bassZoomStrength: 5,
   bassShake: 25,
   bassFlash: 18,
+  particles: false,
+  particleDensity: 45,
   autoSwitchOnBass: true,
   transitionStyle: 'zoom-pop',
   beatThreshold: 0.48,
@@ -295,6 +319,9 @@ export const DEFAULT_EXPORT_SETTINGS: ExportSettings = {
   fps: 60,
   aspectRatio: '16:9',
   encoderMode: 'auto',
+  quality: 'studio',
+  audioFadeIn: 0,
+  audioFadeOut: 0,
 };
 
 export function getOutputDimensions(
