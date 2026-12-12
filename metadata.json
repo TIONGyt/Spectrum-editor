@@ -1,0 +1,6 @@
+{
+  "name": "Photo Audio Spectrum Visualizer",
+  "description": "Upload a background photo and music track to create real-time audio-reactive spectrum visualizations and export synchronized H.264/AAC MP4 videos in 720p or 1080p.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
