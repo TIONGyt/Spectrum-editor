@@ -204,45 +204,54 @@ async function encodeAudioLocally(
     },
   });
 
-  audioEncoder.configure(audioConfig);
+  try {
+    audioEncoder.configure(audioConfig);
 
-  const numChannels = audioConfig.numberOfChannels;
-  const sampleRate = audioBuffer.sampleRate;
-  const totalSamples = audioBuffer.length;
-  const chunkFrames = 4096;
+    const numChannels = audioConfig.numberOfChannels;
+    const sampleRate = audioBuffer.sampleRate;
+    const totalSamples = audioBuffer.length;
+    const chunkFrames = 4096;
 
-  for (let offset = 0; offset < totalSamples; offset += chunkFrames) {
-    throwIfAborted(signal);
-    if (encoderError) throw encoderError;
+    for (let offset = 0; offset < totalSamples; offset += chunkFrames) {
+      throwIfAborted(signal);
+      if (encoderError) throw encoderError;
 
-    const frameCount = Math.min(chunkFrames, totalSamples - offset);
-    const planar = new Float32Array(frameCount * numChannels);
-    for (let ch = 0; ch < numChannels; ch++) {
-      const chData = audioBuffer.getChannelData(Math.min(ch, audioBuffer.numberOfChannels - 1));
-      planar.set(chData.subarray(offset, offset + frameCount), ch * frameCount);
+      const frameCount = Math.min(chunkFrames, totalSamples - offset);
+      const planar = new Float32Array(frameCount * numChannels);
+      for (let ch = 0; ch < numChannels; ch++) {
+        const chData = audioBuffer.getChannelData(Math.min(ch, audioBuffer.numberOfChannels - 1));
+        planar.set(chData.subarray(offset, offset + frameCount), ch * frameCount);
+      }
+
+      const audioData = new AudioData({
+        format: 'f32-planar',
+        sampleRate,
+        numberOfFrames: frameCount,
+        numberOfChannels: numChannels,
+        timestamp: Math.round((offset / sampleRate) * 1_000_000),
+        data: planar,
+      });
+
+      try {
+        audioEncoder.encode(audioData);
+      } finally {
+        audioData.close();
+      }
+
+      while (audioEncoder.encodeQueueSize > 16) {
+        throwIfAborted(signal);
+        if (encoderError) throw encoderError;
+        await yieldToUi();
+      }
     }
 
-    const audioData = new AudioData({
-      format: 'f32-planar',
-      sampleRate,
-      numberOfFrames: frameCount,
-      numberOfChannels: numChannels,
-      timestamp: Math.round((offset / sampleRate) * 1_000_000),
-      data: planar,
-    });
-
-    audioEncoder.encode(audioData);
-    audioData.close();
-
-    while (audioEncoder.encodeQueueSize > 16) {
-      throwIfAborted(signal);
-      await yieldToUi();
+    await audioEncoder.flush();
+    if (encoderError) throw encoderError;
+  } finally {
+    if (audioEncoder.state !== 'closed') {
+      audioEncoder.close();
     }
   }
-
-  await audioEncoder.flush();
-  audioEncoder.close();
-  if (encoderError) throw encoderError;
 }
 
 /**
@@ -355,10 +364,17 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
   };
 
   // 2. Probe user's local computer GPU/CPU H.264 + AAC encoders
-  const [videoSupport, audioSupport] = await Promise.all([
-    findLocalH264Config(width, height, fps, bitrate, exportSettings.encoderMode),
-    findLocalAudioConfig(normalizedAudio.sampleRate, normalizedAudio.numberOfChannels),
-  ]);
+  let videoSupport: Awaited<ReturnType<typeof findLocalH264Config>>;
+  let audioSupport: Awaited<ReturnType<typeof findLocalAudioConfig>>;
+  try {
+    [videoSupport, audioSupport] = await Promise.all([
+      findLocalH264Config(width, height, fps, bitrate, exportSettings.encoderMode),
+      findLocalAudioConfig(normalizedAudio.sampleRate, normalizedAudio.numberOfChannels),
+    ]);
+  } catch (error) {
+    releaseLocalResources();
+    throw error;
+  }
 
   if (!videoSupport) {
     releaseLocalResources();
@@ -367,7 +383,14 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
     );
   }
 
-  const engineLabel = `${videoSupport.accelLabel} + ${audioSupport ? audioSupport.label : 'Video Only'}`;
+  if (!audioSupport) {
+    releaseLocalResources();
+    throw new Error(
+      'Browser ini tidak menyediakan encoder audio AAC atau Opus yang kompatibel. Ekspor MP4 dibatalkan agar hasil video tidak kehilangan musik. Gunakan Chrome, Edge, atau browser terbaru yang mendukung WebCodecs AudioEncoder.'
+    );
+  }
+
+  const engineLabel = `${videoSupport.accelLabel} + ${audioSupport.label}`;
 
   const target = new ArrayBufferTarget();
   const muxer = new Muxer({
@@ -378,15 +401,11 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
       width,
       height,
     },
-    ...(audioSupport
-      ? {
-          audio: {
-            codec: audioSupport.muxerCodec,
-            numberOfChannels: audioSupport.config.numberOfChannels,
-            sampleRate: audioSupport.config.sampleRate,
-          },
-        }
-      : {}),
+    audio: {
+      codec: audioSupport.muxerCodec,
+      numberOfChannels: audioSupport.config.numberOfChannels,
+      sampleRate: audioSupport.config.sampleRate,
+    },
   });
 
   let videoEncoderError: Error | null = null;
@@ -517,7 +536,7 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
     videoEncoder.close();
     if (videoEncoderError) throw videoEncoderError;
 
-    if (audioSupport) {
+    {
       onProgress({
         stage: 'muxing',
         percent: 95,

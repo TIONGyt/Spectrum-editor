@@ -16,6 +16,7 @@ import {
   removePersonalPhoto,
   savePersonalAudio,
   savePersonalPhoto,
+  savePersonalPhotoOrder,
 } from './engine/personalLibrary';
 import { loadPersistedProject, savePersistedProject } from './engine/projectStorage';
 import {
@@ -517,6 +518,7 @@ export default function App() {
       const next = [...prev];
       const [moved] = next.splice(idx, 1);
       next.splice(targetIdx, 0, moved);
+      void savePersonalPhotoOrder(next.map((photo) => photo.id));
       return next;
     });
   }, []);
