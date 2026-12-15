@@ -15,6 +15,7 @@ interface StoredPhotoRecord {
   size: number;
   addedAt: number;
   selected?: boolean;
+  sortOrder?: number;
 }
 
 interface StoredAudioRecord {
@@ -64,7 +65,11 @@ export async function loadPersonalPhotos(): Promise<PersonalPhotoItem[]> {
       const req = tx.objectStore(STORE_PHOTOS).getAll();
       req.onsuccess = () => {
         const records = (req.result as StoredPhotoRecord[]) || [];
-        records.sort((a, b) => b.addedAt - a.addedAt);
+        records.sort((a, b) =>
+          typeof a.sortOrder === 'number' && typeof b.sortOrder === 'number'
+            ? a.sortOrder - b.sortOrder
+            : b.addedAt - a.addedAt
+        );
         const items: PersonalPhotoItem[] = records.map((rec) => {
           const file = new File([rec.blob], rec.name, {
             type: rec.type || rec.blob.type || 'image/jpeg',
@@ -105,6 +110,7 @@ export async function savePersonalPhoto(item: PersonalPhotoItem): Promise<void> 
     size: item.size,
     addedAt: item.addedAt,
     selected: item.selected,
+    sortOrder: undefined,
   };
 
   return new Promise((resolve) => {
@@ -113,6 +119,41 @@ export async function savePersonalPhoto(item: PersonalPhotoItem): Promise<void> 
       tx.objectStore(STORE_PHOTOS).put(record);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Persist the user's explicit photo-library order without rewriting image blobs.
+ * Older records without sortOrder retain the legacy newest-first ordering until moved.
+ */
+export async function savePersonalPhotoOrder(ids: string[]): Promise<void> {
+  const db = await openLibraryDb();
+  if (!db || ids.length === 0) return;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_PHOTOS, 'readwrite');
+      const store = tx.objectStore(STORE_PHOTOS);
+      const orderById = new Map(ids.map((id, index) => [id, index]));
+      const request = store.openCursor();
+
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const record = cursor.value as StoredPhotoRecord;
+        const sortOrder = orderById.get(record.id);
+        if (sortOrder !== undefined && record.sortOrder !== sortOrder) {
+          cursor.update({ ...record, sortOrder });
+        }
+        cursor.continue();
+      };
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch {
       resolve();
     }
