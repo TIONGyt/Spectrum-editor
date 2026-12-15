@@ -65,11 +65,11 @@ export async function loadPersonalPhotos(): Promise<PersonalPhotoItem[]> {
       const req = tx.objectStore(STORE_PHOTOS).getAll();
       req.onsuccess = () => {
         const records = (req.result as StoredPhotoRecord[]) || [];
-        records.sort((a, b) =>
-          typeof a.sortOrder === 'number' && typeof b.sortOrder === 'number'
-            ? a.sortOrder - b.sortOrder
-            : b.addedAt - a.addedAt
-        );
+        records.sort((a, b) => {
+          const aOrder = typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+          const bOrder = typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+          return aOrder - bOrder || b.addedAt - a.addedAt;
+        });
         const items: PersonalPhotoItem[] = records.map((rec) => {
           const file = new File([rec.blob], rec.name, {
             type: rec.type || rec.blob.type || 'image/jpeg',
