@@ -4,6 +4,7 @@ import type { Mp4ExportResult } from '../engine/mp4Exporter';
 import type {
   AudioTrimRange,
   BackdropSettings,
+  CleanAudioFormat,
   ClientHardwareInfo,
   ExportProgress,
   ExportSettings,
@@ -30,7 +31,7 @@ interface ControlSidebarProps {
   trimRange: AudioTrimRange;
   currentTime: number;
   isCuttingAudio: boolean;
-  isExportingCleanWav: boolean;
+  exportingCleanFormat: CleanAudioFormat | null;
   personalPhotos: PersonalPhotoItem[];
   personalAudios: PersonalAudioItem[];
   clientHardware: ClientHardwareInfo | null;
@@ -60,7 +61,7 @@ interface ControlSidebarProps {
   onApplyPermanentCut: () => void;
   onResetTrim: () => void;
   onUpdateSongMetadata: (patch: Partial<SongMetadata>) => void;
-  onDownloadCleanAudio: () => void;
+  onDownloadCleanAudio: (format: CleanAudioFormat) => void;
   onPickLyricsFile: () => void;
   onUpdateLyrics: (patch: Partial<LyricsSettings>) => void;
   onClearLyrics: () => void;
@@ -155,7 +156,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
             trimRange={props.trimRange}
             currentTime={props.currentTime}
             isCuttingAudio={props.isCuttingAudio}
-            isExportingCleanWav={props.isExportingCleanWav}
+            exportingCleanFormat={props.exportingCleanFormat}
             personalPhotos={props.personalPhotos}
             personalAudios={props.personalAudios}
             songMetadata={props.songMetadata}

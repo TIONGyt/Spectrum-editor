@@ -107,16 +107,25 @@ export function ExportPanel({
     <div className="p-5 space-y-5">
       {/* Detected Local User Computer Hardware */}
       <div className="rounded-md bg-[#0B0C0F] border border-white/[0.08] p-3.5 space-y-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
-          <Cpu className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span>Hardware Komputer Anda (Lokal)</span>
+        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-zinc-200">
+          <span className="flex items-center gap-2">
+            <Cpu className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>Hardware Komputer Anda (100% Lokal)</span>
+          </span>
+          {clientHardware?.gpuTier === 'dedicated' && (
+            <span className="text-[10px] font-mono font-medium text-emerald-300 shrink-0">
+              GPU Dedicated
+            </span>
+          )}
         </div>
         {clientHardware ? (
           <div className="space-y-1.5 text-[11px]">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-500 shrink-0">GPU</span>
+              <span className="text-zinc-500 shrink-0">GPU Aktif</span>
               <span
-                className="font-mono text-zinc-300 truncate text-right"
+                className={`font-mono truncate text-right ${
+                  clientHardware.gpuTier === 'dedicated' ? 'text-emerald-300' : 'text-zinc-300'
+                }`}
                 title={clientHardware.gpuRenderer}
               >
                 {clientHardware.gpuRenderer}
@@ -133,29 +142,37 @@ export function ExportPanel({
               <span className="text-zinc-500 shrink-0">Encoder Lokal</span>
               <span className="font-mono text-sky-300">
                 {clientHardware.supportsHardwareH264
-                  ? 'GPU H.264 + OffscreenCanvas'
+                  ? 'GPU Dedicated H.264 (Lokal)'
                   : clientHardware.supportsSoftwareH264
                     ? 'CPU H.264 Lokal'
                     : 'WebCodecs Tidak Tersedia'}
               </span>
             </div>
+            {clientHardware.gpuTier === 'integrated' && (
+              <p className="pt-1.5 mt-1 border-t border-white/[0.06] text-[10px] text-amber-300/90 leading-relaxed">
+                Browser sedang diarahkan OS ke GPU bawaan prosesor (iGPU). Jika laptop memakai GPU dedicated (mis. NVIDIA GTX/RTX), atur browser ke <span className="font-semibold text-amber-200">High Performance</span> di Windows Settings → Display → Graphics agar NVENC/GPU dedicated dipakai penuh.
+              </p>
+            )}
+            <p className="pt-1.5 mt-1 border-t border-white/[0.06] text-[10px] text-zinc-400 leading-relaxed">
+              Semua render MP4, analisis audio, &amp; hapus cap AI berjalan 100% di komputer Anda — tanpa mengunggah file atau membebani server web.
+            </p>
           </div>
         ) : (
-          <p className="text-[11px] text-zinc-500">Mendeteksi hardware perangkat Anda...</p>
+          <p className="text-[11px] text-zinc-500">Mendeteksi GPU dedicated perangkat Anda...</p>
         )}
       </div>
 
       {/* Hardware Accelerator Choice */}
       <div className="space-y-2">
         <span className="text-xs font-medium text-zinc-300 block">
-          Pemrosesan Render (Perangkat Anda)
+          Pemrosesan Render (Prioritas GPU Dedicated Lokal)
         </span>
         <div className="grid grid-cols-3 gap-1.5">
           {(
             [
+              { id: 'gpu', label: 'GPU Dedicated' },
               { id: 'auto', label: 'Otomatis' },
-              { id: 'gpu', label: 'GPU' },
-              { id: 'cpu', label: 'CPU' },
+              { id: 'cpu', label: 'CPU Lokal' },
             ] as { id: EncoderMode; label: string }[]
           ).map((mode) => {
             const active = exportSettings.encoderMode === mode.id;
@@ -165,7 +182,7 @@ export function ExportPanel({
                 type="button"
                 disabled={isExporting}
                 onClick={() => onUpdateExportSettings({ encoderMode: mode.id })}
-                className={`py-2 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                className={`py-2 px-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
                   active
                     ? 'bg-sky-400/12 border-sky-400/60 text-zinc-100'
                     : 'bg-[#0B0C0F] border-white/[0.08] text-zinc-400 hover:border-white/20 hover:text-zinc-200'

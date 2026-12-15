@@ -13,6 +13,7 @@ export type ExportFps = 30 | 60;
 export type AspectRatio = '16:9' | '9:16' | '1:1';
 export type EncoderMode = 'auto' | 'gpu' | 'cpu';
 export type ExportQuality = 'standard' | 'studio';
+export type CleanAudioFormat = 'wav' | 'mp3';
 
 export type TransitionStyle = 'zoom-pop' | 'crossfade' | 'slide' | 'flash-cut' | 'blur-whip';
 
@@ -44,16 +45,21 @@ export interface LyricsSettings {
   enabled: boolean;
   fileName: string | null;
   rawText: string;
-  position: 'top' | 'center' | 'bottom';
+  position: 'top' | 'center' | 'bottom' | 'custom';
+  positionX: number; // 5 to 95 (% of width)
+  positionY: number; // 5 to 95 (% of height)
   fontSize: number; // 18 to 56 px (at 720p reference height)
   color: string;
   showBackdrop: boolean;
   timeOffset: number; // -5 to +5 seconds fine sync offset
 }
 
+export type GpuTier = 'dedicated' | 'integrated' | 'unknown';
+
 export interface ClientHardwareInfo {
   gpuRenderer: string;
   gpuVendor: string;
+  gpuTier: GpuTier;
   cpuThreads: number;
   deviceMemoryGb: number | null;
   platform: string;
@@ -123,7 +129,8 @@ export interface StylePresetFile {
   spectrum: SpectrumSettings;
   backdrop: BackdropSettings;
   textOverlay: TextOverlaySettings;
-  lyricsStyle: Pick<LyricsSettings, 'position' | 'fontSize' | 'color' | 'showBackdrop'>;
+  lyricsStyle: Pick<LyricsSettings, 'position' | 'fontSize' | 'color' | 'showBackdrop'> &
+    Partial<Pick<LyricsSettings, 'positionX' | 'positionY'>>;
 }
 
 export interface ExportProgress {
@@ -274,14 +281,14 @@ export const DEFAULT_BACKDROP_SETTINGS: BackdropSettings = {
   vignette: 26,
   colorFilter: 'none',
   bassZoom: true,
-  bassZoomStrength: 5,
-  bassShake: 25,
-  bassFlash: 18,
+  bassZoomStrength: 1,
+  bassShake: 10,
+  bassFlash: 10,
   particles: false,
   particleDensity: 45,
   autoSwitchOnBass: true,
   transitionStyle: 'zoom-pop',
-  beatThreshold: 0.48,
+  beatThreshold: 0.5,
   minBeatInterval: 0.8,
   transitionDuration: 0.35,
 };
@@ -301,6 +308,8 @@ export const DEFAULT_LYRICS_SETTINGS: LyricsSettings = {
   fileName: null,
   rawText: '',
   position: 'bottom',
+  positionX: 50,
+  positionY: 86,
   fontSize: 30,
   color: '#F4F4F5',
   showBackdrop: true,
@@ -318,7 +327,7 @@ export const DEFAULT_EXPORT_SETTINGS: ExportSettings = {
   resolution: '1080p',
   fps: 60,
   aspectRatio: '16:9',
-  encoderMode: 'auto',
+  encoderMode: 'gpu',
   quality: 'studio',
   audioFadeIn: 0,
   audioFadeOut: 0,

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import type {
   AudioTrimRange,
+  CleanAudioFormat,
   PersonalAudioItem,
   PersonalPhotoItem,
   SongMetadata,
@@ -25,7 +27,7 @@ interface MediaPanelProps {
   trimRange: AudioTrimRange;
   currentTime: number;
   isCuttingAudio: boolean;
-  isExportingCleanWav: boolean;
+  exportingCleanFormat: CleanAudioFormat | null;
   personalPhotos: PersonalPhotoItem[];
   personalAudios: PersonalAudioItem[];
   songMetadata: SongMetadata;
@@ -43,7 +45,7 @@ interface MediaPanelProps {
   onApplyPermanentCut: () => void;
   onResetTrim: () => void;
   onUpdateSongMetadata: (patch: Partial<SongMetadata>) => void;
-  onDownloadCleanAudio: () => void;
+  onDownloadCleanAudio: (format: CleanAudioFormat) => void;
 }
 
 export function MediaPanel({
@@ -51,7 +53,7 @@ export function MediaPanel({
   trimRange,
   currentTime,
   isCuttingAudio,
-  isExportingCleanWav,
+  exportingCleanFormat,
   personalPhotos,
   personalAudios,
   songMetadata,
@@ -71,6 +73,8 @@ export function MediaPanel({
   onUpdateSongMetadata,
   onDownloadCleanAudio,
 }: MediaPanelProps) {
+  const [cleanFormat, setCleanFormat] = useState<CleanAudioFormat>('mp3');
+  const isExportingClean = exportingCleanFormat !== null;
   const activePhotoCount = personalPhotos.filter((p) => p.selected).length;
   const isTrimmed = Boolean(
     audio && (trimRange.start > 0.05 || trimRange.end < audio.duration - 0.05)
@@ -316,7 +320,7 @@ export function MediaPanel({
         )}
       </InspectorSection>
 
-      {/* 3. Song Metadata (Carried into MP4 Export & Clean WAV Download) */}
+      {/* 3. Song Metadata (Carried into MP4 Export & Clean WAV/MP3 Download) */}
       <InspectorSection
         title="Metadata Lagu (Hapus Cap AI)"
         meta={metadataFilledCount > 0 ? `${metadataFilledCount} terisi` : 'Opsional'}
@@ -324,7 +328,7 @@ export function MediaPanel({
         defaultOpen
       >
         <p className="text-[11px] text-zinc-400 leading-relaxed">
-          Otomatis tertanam ke hasil <span className="text-zinc-200 font-medium">export video MP4</span> (tag iTunes &amp; XMP) maupun unduhan audio WAV. Metadata asli / cap AI generate dihapus bersih.
+          Otomatis tertanam ke hasil <span className="text-zinc-200 font-medium">export video MP4</span> (tag iTunes &amp; XMP) maupun unduhan audio bersih <span className="text-zinc-200 font-medium">WAV / MP3</span>. Metadata asli / cap AI generate dihapus bersih.
         </p>
 
         <div className="space-y-2">
@@ -377,19 +381,53 @@ export function MediaPanel({
         </div>
 
         {audio && (
-          <button
-            type="button"
-            disabled={isExportingCleanWav}
-            onClick={onDownloadCleanAudio}
-            className="w-full py-2 px-3 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>
-              {isExportingCleanWav
-                ? 'Menyiapkan Audio Bersih...'
-                : 'Unduh Audio Bersih Tanpa Cap AI (WAV)'}
-            </span>
-          </button>
+          <div className="space-y-2 pt-1">
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-medium text-zinc-400 block">
+                Format Unduhan Audio Bersih
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: 'wav', label: 'WAV', sub: 'Lossless PCM' },
+                    { id: 'mp3', label: 'MP3', sub: '320 kbps · ID3' },
+                  ] as const
+                ).map((opt) => {
+                  const active = cleanFormat === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={isExportingClean}
+                      onClick={() => setCleanFormat(opt.id)}
+                      className={`py-1.5 px-2.5 rounded-md border text-center transition-colors cursor-pointer disabled:opacity-50 ${
+                        active
+                          ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
+                          : 'bg-[#0B0C0F] border-white/[0.08] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                      }`}
+                    >
+                      <span className="font-mono text-xs font-semibold block">{opt.label}</span>
+                      <span className="text-[10px] text-zinc-400">{opt.sub}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={isExportingClean}
+              onClick={() => onDownloadCleanAudio(cleanFormat)}
+              className="w-full py-2 px-3 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>
+                {isExportingClean
+                  ? `Menyiapkan Audio Bersih (${exportingCleanFormat.toUpperCase()})...`
+                  : `Unduh Audio Bersih Tanpa Cap AI (${cleanFormat.toUpperCase()})`}
+              </span>
+            </button>
+          </div>
         )}
       </InspectorSection>
     </div>

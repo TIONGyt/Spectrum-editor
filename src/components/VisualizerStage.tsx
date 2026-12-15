@@ -25,6 +25,7 @@ import {
   getPreviewCanvasDimensions,
   type AspectRatio,
   type BackdropSettings,
+  type InspectorTab,
   type LyricLine,
   type LyricsSettings,
   type SpectrumSettings,
@@ -34,6 +35,7 @@ import {
 import { formatTimecode } from './TransportBar';
 
 interface VisualizerStageProps {
+  activeTab: InspectorTab;
   stageContainerRef: RefObject<HTMLDivElement | null>;
   audioElRef: RefObject<HTMLAudioElement | null>;
   slideshowControllerRef: MutableRefObject<PhotoSlideshowController>;
@@ -59,6 +61,7 @@ interface VisualizerStageProps {
   onRedo: () => void;
   onChangeAspectRatio: (ratio: AspectRatio) => void;
   onMoveSpectrumPosition: (x: number, y: number) => void;
+  onMoveLyricsPosition: (x: number, y: number, position?: LyricsSettings['position']) => void;
   onTogglePlay: () => void;
   onExitFullscreen: () => void;
   onDropFiles: (files: FileList) => void;
@@ -73,6 +76,7 @@ const ASPECT_QUICK: { id: AspectRatio; label: string }[] = [
 ];
 
 export function VisualizerStage({
+  activeTab,
   stageContainerRef,
   audioElRef,
   slideshowControllerRef,
@@ -98,6 +102,7 @@ export function VisualizerStage({
   onRedo,
   onChangeAspectRatio,
   onMoveSpectrumPosition,
+  onMoveLyricsPosition,
   onTogglePlay,
   onExitFullscreen,
   onDropFiles,
@@ -108,7 +113,7 @@ export function VisualizerStage({
   const adapterRef = useRef<LiveAudioFrameAdapter>(new LiveAudioFrameAdapter());
   const peaksRef = useRef<PeakTracker>(new PeakTracker());
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
-  const [isDraggingSpectrum, setIsDraggingSpectrum] = useState(false);
+  const [draggingTarget, setDraggingTarget] = useState<'spectrum' | 'lyrics' | null>(null);
   const [showSafeGuides, setShowSafeGuides] = useState(false);
   const [snapshotToast, setSnapshotToast] = useState(false);
 
@@ -231,8 +236,17 @@ export function VisualizerStage({
     }
   };
 
-  // Direct canvas click-and-drag to position spectrum with 50% magnetic center snap
-  const updateSpectrumFromPointer = (clientX: number, clientY: number) => {
+  const needsSetup = photoImages.length === 0 || !audio;
+  const canDragSpectrum = activeTab === 'spectrum' && spectrum.enabled && !needsSetup;
+  const canDragLyrics = activeTab === 'lyrics' && lyricsSettings.enabled && !needsSetup;
+  const canDragCanvas = canDragSpectrum || canDragLyrics;
+
+  // Direct canvas click-and-drag strictly bound to the active tab (Spectrum OR Lyrics)
+  const updateTargetFromPointer = (
+    target: 'spectrum' | 'lyrics',
+    clientX: number,
+    clientY: number
+  ) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -240,33 +254,42 @@ export function VisualizerStage({
 
     let pctX = ((clientX - rect.left) / rect.width) * 100;
     let pctY = ((clientY - rect.top) / rect.height) * 100;
-    pctX = Math.max(10, Math.min(90, pctX));
-    pctY = Math.max(10, Math.min(90, pctY));
 
-    // Gentle magnetic snap to exact center (50% / 50%)
-    if (Math.abs(pctX - 50) <= 1.8) pctX = 50;
-    if (Math.abs(pctY - 50) <= 1.8) pctY = 50;
-
-    onMoveSpectrumPosition(Math.round(pctX), Math.round(pctY));
+    if (target === 'spectrum') {
+      pctX = Math.max(10, Math.min(90, pctX));
+      pctY = Math.max(10, Math.min(90, pctY));
+      // Gentle magnetic snap to exact center (50% / 50%)
+      if (Math.abs(pctX - 50) <= 1.8) pctX = 50;
+      if (Math.abs(pctY - 50) <= 1.8) pctY = 50;
+      onMoveSpectrumPosition(Math.round(pctX), Math.round(pctY));
+    } else {
+      pctX = Math.max(5, Math.min(95, pctX));
+      pctY = Math.max(5, Math.min(95, pctY));
+      // Gentle magnetic snap to horizontal center (50%) and vertical center (50%)
+      if (Math.abs(pctX - 50) <= 1.8) pctX = 50;
+      if (Math.abs(pctY - 50) <= 1.6) pctY = 50;
+      onMoveLyricsPosition(Math.round(pctX), Math.round(pctY), 'custom');
+    }
   };
 
   const handleCanvasPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
-    if (!spectrum.enabled || needsSetup) return;
+    if (!canDragCanvas) return;
+    const target: 'spectrum' | 'lyrics' = canDragLyrics ? 'lyrics' : 'spectrum';
     e.currentTarget.setPointerCapture(e.pointerId);
-    setIsDraggingSpectrum(true);
-    updateSpectrumFromPointer(e.clientX, e.clientY);
+    setDraggingTarget(target);
+    updateTargetFromPointer(target, e.clientX, e.clientY);
   };
 
   const handleCanvasPointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
-    if (!isDraggingSpectrum || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-    updateSpectrumFromPointer(e.clientX, e.clientY);
+    if (!draggingTarget || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    updateTargetFromPointer(draggingTarget, e.clientX, e.clientY);
   };
 
   const handleCanvasPointerUp = (e: PointerEvent<HTMLCanvasElement>) => {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-    setIsDraggingSpectrum(false);
+    setDraggingTarget(null);
   };
 
   const handleSnapshotPng = () => {
@@ -294,9 +317,11 @@ export function VisualizerStage({
         ? 'aspect-square h-full max-h-[68vh] w-auto'
         : 'aspect-video w-full max-w-[1100px] max-h-full';
 
-  const needsSetup = photoImages.length === 0 || !audio;
-  const snappedCenterX = spectrum.positionX === 50;
-  const snappedCenterY = spectrum.positionY === 50;
+  const isDraggingActive = draggingTarget !== null;
+  const activePosX = draggingTarget === 'lyrics' ? lyricsSettings.positionX : spectrum.positionX;
+  const activePosY = draggingTarget === 'lyrics' ? lyricsSettings.positionY : spectrum.positionY;
+  const snappedCenterX = activePosX === 50;
+  const snappedCenterY = activePosY === 50;
 
   return (
     <div
@@ -332,9 +357,11 @@ export function VisualizerStage({
 
           {/* Center subtle interactive hint */}
           <span className="hidden xl:inline text-[11px] text-zinc-500 truncate">
-            {spectrum.enabled && !needsSetup
+            {canDragSpectrum
               ? 'Geser langsung di kanvas untuk mengatur posisi spektrum · Klik 2× untuk ke tengah'
-              : 'Tarik & lepaskan foto, audio, atau lirik (.txt / .sub) ke layar'}
+              : canDragLyrics
+                ? 'Geser langsung di kanvas untuk mengatur posisi lirik · Klik 2× untuk tengah bawah'
+                : 'Tarik & lepaskan foto, audio, atau lirik (.txt / .sub) ke layar'}
           </span>
 
           {/* Right Stage Utilities: Undo/Redo, Safe Guides, Snapshot */}
@@ -413,13 +440,15 @@ export function VisualizerStage({
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onDoubleClick={() => {
-              if (spectrum.enabled && !needsSetup) {
+              if (canDragSpectrum) {
                 onMoveSpectrumPosition(50, 50);
+              } else if (canDragLyrics) {
+                onMoveLyricsPosition(50, 86, 'bottom');
               }
             }}
             className={`block bg-[#09090b] ${
-              spectrum.enabled && !needsSetup
-                ? isDraggingSpectrum
+              canDragCanvas
+                ? isDraggingActive
                   ? 'cursor-grabbing'
                   : 'cursor-grab'
                 : 'cursor-default'
@@ -429,7 +458,7 @@ export function VisualizerStage({
           />
 
           {/* Preview-only Safe-Zone & Center Alignment Guides (never exported) */}
-          {(showSafeGuides || isDraggingSpectrum) && !isFullscreen && (
+          {(showSafeGuides || isDraggingActive) && !isFullscreen && (
             <div className="pointer-events-none absolute inset-0">
               {/* Outer 8% action/title safe margin */}
               {showSafeGuides && (
@@ -438,17 +467,30 @@ export function VisualizerStage({
               {/* Center vertical & horizontal snap guides */}
               <div
                 className={`absolute inset-y-0 left-1/2 w-px -translate-x-1/2 ${
-                  isDraggingSpectrum && snappedCenterX ? 'bg-sky-400/80' : 'bg-white/18'
+                  isDraggingActive && snappedCenterX ? 'bg-sky-400/80' : 'bg-white/18'
                 }`}
               />
               <div
                 className={`absolute inset-x-0 top-1/2 h-px -translate-y-1/2 ${
-                  isDraggingSpectrum && snappedCenterY ? 'bg-sky-400/80' : 'bg-white/18'
+                  isDraggingActive && snappedCenterY ? 'bg-sky-400/80' : 'bg-white/18'
                 }`}
               />
-              {isDraggingSpectrum && (
+              {/* Live lyric placement anchor marker while dragging on Lyrics tab */}
+              {draggingTarget === 'lyrics' && (
+                <div
+                  className="absolute -translate-x-1/2 -translate-y-1/2 px-3 py-1 rounded border border-dashed border-sky-400/80 bg-sky-500/15 text-[11px] font-medium text-sky-200 whitespace-nowrap"
+                  style={{
+                    left: `${lyricsSettings.positionX}%`,
+                    top: `${lyricsSettings.positionY}%`,
+                  }}
+                >
+                  Posisi Lirik
+                </div>
+              )}
+              {isDraggingActive && (
                 <div className="absolute top-3 left-3 px-2.5 py-1 rounded bg-[#09090B]/90 border border-sky-400/40 font-mono text-[11px] text-sky-300 tabular-nums">
-                  X {spectrum.positionX}% · Y {spectrum.positionY}%
+                  {draggingTarget === 'lyrics' ? 'Lirik' : 'Spektrum'} · X {activePosX}% · Y{' '}
+                  {activePosY}%
                 </div>
               )}
             </div>

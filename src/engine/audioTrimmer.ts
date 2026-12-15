@@ -1,5 +1,5 @@
-import type { SongMetadata } from '../types/visualizer';
-import { appendWavInfoMetadata } from './mp4Metadata';
+import type { CleanAudioFormat, SongMetadata } from '../types/visualizer';
+import { appendWavInfoMetadata, prependMp3Id3Metadata } from './mp4Metadata';
 
 /**
  * Extracts a precise trimmed AudioBuffer slice [startSec, endSec] with a gentle 10ms anti-click
@@ -139,6 +139,77 @@ export function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
   return new Blob([arrayBuffer], { type: 'audio/wav' });
 }
 
+const VALID_MP3_RATES = new Set([32000, 44100, 48000]);
+
+async function normalizeBufferForMp3(source: AudioBuffer): Promise<AudioBuffer> {
+  const targetChannels = Math.min(2, Math.max(1, source.numberOfChannels));
+  const targetRate = VALID_MP3_RATES.has(source.sampleRate) ? source.sampleRate : 44100;
+  if (source.sampleRate === targetRate && source.numberOfChannels === targetChannels) {
+    return source;
+  }
+  const length = Math.max(1, Math.ceil(source.duration * targetRate));
+  const offline = new OfflineAudioContext(targetChannels, length, targetRate);
+  const srcNode = offline.createBufferSource();
+  srcNode.buffer = source;
+  srcNode.connect(offline.destination);
+  srcNode.start(0);
+  return offline.startRendering();
+}
+
+function floatToInt16(input: Float32Array): Int16Array {
+  const out = new Int16Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    const s = Math.max(-1, Math.min(1, input[i]));
+    out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+  }
+  return out;
+}
+
+/**
+ * Encodes an AudioBuffer into a clean 320 kbps MP3 Blob with fresh ID3v2.3 metadata
+ * and zero original AI tags, yielding periodically so the browser UI remains responsive.
+ */
+export async function audioBufferToMp3Blob(
+  buffer: AudioBuffer,
+  metadata: SongMetadata,
+  kbps = 320
+): Promise<Blob> {
+  const { Mp3Encoder } = await import('@breezystack/lamejs');
+  const normalized = await normalizeBufferForMp3(buffer);
+  const numChannels = Math.min(2, Math.max(1, normalized.numberOfChannels));
+  const sampleRate = normalized.sampleRate;
+  const encoder = new Mp3Encoder(numChannels, sampleRate, kbps);
+
+  const leftPcm = floatToInt16(normalized.getChannelData(0));
+  const rightPcm = numChannels > 1 ? floatToInt16(normalized.getChannelData(1)) : undefined;
+
+  const mp3Chunks: Uint8Array[] = [];
+  const blockSize = 1152;
+  let blockCount = 0;
+
+  for (let i = 0; i < leftPcm.length; i += blockSize) {
+    const leftSlice = leftPcm.subarray(i, i + blockSize);
+    const rightSlice = rightPcm ? rightPcm.subarray(i, i + blockSize) : undefined;
+    const encoded = rightSlice
+      ? encoder.encodeBuffer(leftSlice, rightSlice)
+      : encoder.encodeBuffer(leftSlice);
+    if (encoded.length > 0) {
+      mp3Chunks.push(new Uint8Array(encoded));
+    }
+    blockCount++;
+    if (blockCount % 80 === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  const flushed = encoder.flush();
+  if (flushed.length > 0) {
+    mp3Chunks.push(new Uint8Array(flushed));
+  }
+
+  return prependMp3Id3Metadata(mp3Chunks, metadata);
+}
+
 /**
  * Permanently trims excess audio from a user's uploaded audio File into a crisp local WAV File.
  */
@@ -167,14 +238,15 @@ export async function createTrimmedAudioFile(
 }
 
 /**
- * Exports a clean WAV audio file directly on the user's computer:
+ * Exports a clean WAV or MP3 audio file directly on the user's computer:
  * decoding to raw PCM strips all source ID3/Suno/Udio/AI tags, then applies user's metadata.
  */
-export async function exportCleanedAudioWav(
+export async function exportCleanedAudio(
   sourceFile: File,
   startSec: number,
   endSec: number,
   metadata: SongMetadata,
+  format: CleanAudioFormat = 'wav',
   fadeInSec = 0,
   fadeOutSec = 0
 ): Promise<{ blob: Blob; filename: string }> {
@@ -190,8 +262,6 @@ export async function exportCleanedAudioWav(
   const isTrimmed = startSec > 0.02 || endSec < decoded.duration - 0.02;
   const sliced = isTrimmed ? sliceAudioBuffer(decoded, startSec, endSec) : decoded;
   const active = applyAudioFades(sliced, fadeInSec, fadeOutSec);
-  const rawWav = audioBufferToWavBlob(active);
-  const taggedWav = await appendWavInfoMetadata(rawWav, metadata);
 
   const cleanTitle = metadata.title.trim();
   const cleanArtist = metadata.artist.trim();
@@ -205,8 +275,30 @@ export async function exportCleanedAudioWav(
     .replace(/\s+/g, '-')
     .slice(0, 56);
 
+  if (format === 'mp3') {
+    const mp3Blob = await audioBufferToMp3Blob(active, metadata, 320);
+    return {
+      blob: mp3Blob,
+      filename: `${cleanStem || 'audio-clean'}.mp3`,
+    };
+  }
+
+  const rawWav = audioBufferToWavBlob(active);
+  const taggedWav = await appendWavInfoMetadata(rawWav, metadata);
   return {
     blob: taggedWav,
     filename: `${cleanStem || 'audio-clean'}.wav`,
   };
 }
+
+export async function exportCleanedAudioWav(
+  sourceFile: File,
+  startSec: number,
+  endSec: number,
+  metadata: SongMetadata,
+  fadeInSec = 0,
+  fadeOutSec = 0
+): Promise<{ blob: Blob; filename: string }> {
+  return exportCleanedAudio(sourceFile, startSec, endSec, metadata, 'wav', fadeInSec, fadeOutSec);
+}
+

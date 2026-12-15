@@ -126,7 +126,7 @@ export function EffectsPanel({
           label="Guncangan Bass (Shake)"
           min={0}
           max={100}
-          step={2}
+          step={1}
           value={backdrop.bassShake}
           displayValue={`${Math.round(backdrop.bassShake)}%`}
           onChange={(bassShake) => onUpdateBackdrop({ bassShake })}
@@ -137,7 +137,7 @@ export function EffectsPanel({
           label="Kilatan Bass (Flash)"
           min={0}
           max={60}
-          step={2}
+          step={1}
           value={backdrop.bassFlash}
           displayValue={`${Math.round(backdrop.bassFlash)}%`}
           onChange={(bassFlash) => onUpdateBackdrop({ bassFlash })}

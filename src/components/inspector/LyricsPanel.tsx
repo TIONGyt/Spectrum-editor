@@ -205,29 +205,73 @@ export function LyricsPanel({
 
       {/* Styling & Timing Fine-Tune */}
       <InspectorSection title="Tampilan & Sinkronisasi Lirik" defaultOpen>
-        <div className="space-y-2">
-          <span className="text-xs font-medium text-zinc-300 block">Posisi Lirik</span>
-          <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { id: 'top', label: 'Atas' },
-                { id: 'center', label: 'Tengah' },
-                { id: 'bottom', label: 'Bawah' },
-              ] as const
-            ).map((pos) => (
-              <button
-                key={pos.id}
-                type="button"
-                onClick={() => onUpdateLyrics({ position: pos.id })}
-                className={`py-1.5 rounded-md border text-xs font-medium cursor-pointer ${
-                  lyrics.position === pos.id
-                    ? 'bg-sky-400/12 border-sky-400/60 text-zinc-100'
-                    : 'bg-[#0B0C0F] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {pos.label}
-              </button>
-            ))}
+        <div className="space-y-3">
+          <div className="space-y-2">
+            <span className="text-xs font-medium text-zinc-300 block">Posisi Lirik</span>
+            <div className="grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  { id: 'top', label: 'Atas', y: 14 },
+                  { id: 'center', label: 'Tengah', y: 50 },
+                  { id: 'bottom', label: 'Bawah', y: 86 },
+                  { id: 'custom', label: 'Manual', y: null },
+                ] as const
+              ).map((pos) => (
+                <button
+                  key={pos.id}
+                  type="button"
+                  onClick={() => {
+                    if (pos.id === 'custom') {
+                      onUpdateLyrics({ position: 'custom' });
+                    } else {
+                      onUpdateLyrics({ position: pos.id, positionY: pos.y, positionX: 50 });
+                    }
+                  }}
+                  className={`py-1.5 rounded-md border text-xs font-medium cursor-pointer transition-colors ${
+                    lyrics.position === pos.id
+                      ? 'bg-sky-400/12 border-sky-400/60 text-zinc-100'
+                      : 'bg-[#0B0C0F] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {pos.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-md bg-[#0B0C0F] border border-white/[0.07] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-zinc-300">Atur Posisi Manual</span>
+              <span className="text-[10px] text-zinc-500">
+                5% atas/kiri · 95% bawah/kanan
+              </span>
+            </div>
+
+            <SliderControl
+              id="lyrics-pos-y"
+              label="Posisi Vertikal (Atas - Bawah)"
+              min={5}
+              max={95}
+              step={1}
+              value={lyrics.positionY}
+              displayValue={`${Math.round(lyrics.positionY)}%`}
+              onChange={(positionY) => onUpdateLyrics({ position: 'custom', positionY })}
+            />
+
+            <SliderControl
+              id="lyrics-pos-x"
+              label="Posisi Horizontal (Kiri - Kanan)"
+              min={5}
+              max={95}
+              step={1}
+              value={lyrics.positionX}
+              displayValue={lyrics.positionX === 50 ? 'Tengah (50%)' : `${Math.round(lyrics.positionX)}%`}
+              onChange={(positionX) => onUpdateLyrics({ position: 'custom', positionX })}
+            />
+
+            <p className="text-[10px] text-zinc-500">
+              Tips: Anda juga bisa langsung klik &amp; geser lirik di layar pratinjau.
+            </p>
           </div>
         </div>
 

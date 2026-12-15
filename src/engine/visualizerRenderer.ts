@@ -1087,30 +1087,50 @@ function drawTimedLyrics(
   const slideProgress = Math.min(1, active.elapsed / 0.24);
   const slideOffset = (1 - easeOutCubic(slideProgress)) * 10 * scaleFactor;
 
-  const baseAnchorY =
-    lyrics.position === 'top'
-      ? height * 0.14
-      : lyrics.position === 'center'
-        ? height * 0.5
-        : height * 0.86;
+  const fallbackYPercent =
+    lyrics.position === 'top' ? 14 : lyrics.position === 'center' ? 50 : 86;
+  const posYPercent =
+    lyrics.position === 'custom' ||
+    (typeof lyrics.positionY === 'number' && Number.isFinite(lyrics.positionY))
+      ? Math.max(5, Math.min(95, lyrics.positionY ?? fallbackYPercent))
+      : fallbackYPercent;
+  const posXPercent =
+    typeof lyrics.positionX === 'number' && Number.isFinite(lyrics.positionX)
+      ? Math.max(5, Math.min(95, lyrics.positionX))
+      : 50;
 
+  const baseAnchorY = (posYPercent / 100) * height;
   const totalTextHeight = wrapped.length * lineHeight;
-  const centerY = baseAnchorY + slideOffset;
-  const topY = centerY - totalTextHeight * 0.5;
+  const padX = Math.round(22 * scaleFactor);
+  const padY = Math.round(12 * scaleFactor);
+  const edgeMargin = Math.round(4 * scaleFactor);
+  const verticalPad = lyrics.showBackdrop ? padY : 0;
+
+  // Allow pushing lyrics all the way close to top/bottom edge without clipping out of frame
+  const rawTopY = baseAnchorY - totalTextHeight * 0.5;
+  const minTopY = edgeMargin + verticalPad;
+  const maxTopY = Math.max(minTopY, height - totalTextHeight - verticalPad - edgeMargin);
+  const clampedTopY = Math.max(minTopY, Math.min(maxTopY, rawTopY));
+  const topY = clampedTopY + slideOffset * (posYPercent > 92 ? 0.35 : 1);
+
+  let widest = 0;
+  for (const line of wrapped) {
+    const w = ctx.measureText(line).width;
+    if (w > widest) widest = w;
+  }
+
+  const boxW = Math.min(width * 0.9, widest + padX * 2);
+  const desiredAnchorX = (posXPercent / 100) * width;
+  const halfSpan = lyrics.showBackdrop ? boxW * 0.5 : Math.min(maxTextWidth, widest) * 0.5;
+  const minAnchorX = edgeMargin + halfSpan;
+  const maxAnchorX = Math.max(minAnchorX, width - edgeMargin - halfSpan);
+  const anchorX = Math.max(minAnchorX, Math.min(maxAnchorX, desiredAnchorX));
 
   ctx.globalAlpha = Math.max(0, Math.min(1, active.alpha));
 
   if (lyrics.showBackdrop) {
-    let widest = 0;
-    for (const line of wrapped) {
-      const w = ctx.measureText(line).width;
-      if (w > widest) widest = w;
-    }
-    const padX = Math.round(22 * scaleFactor);
-    const padY = Math.round(12 * scaleFactor);
-    const boxW = Math.min(width * 0.9, widest + padX * 2);
     const boxH = totalTextHeight + padY * 2;
-    const boxX = (width - boxW) * 0.5;
+    const boxX = anchorX - boxW * 0.5;
     const boxY = topY - padY;
 
     ctx.fillStyle = 'rgba(9, 9, 11, 0.62)';
@@ -1125,7 +1145,7 @@ function drawTimedLyrics(
 
   for (let i = 0; i < wrapped.length; i++) {
     const y = topY + i * lineHeight + lineHeight * 0.5;
-    ctx.fillText(wrapped[i], width * 0.5, y, maxTextWidth);
+    ctx.fillText(wrapped[i], anchorX, y, maxTextWidth);
   }
 
   ctx.restore();

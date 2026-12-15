@@ -455,3 +455,103 @@ export function appendWavInfoMetadata(wavBlob: Blob, metadata: SongMetadata): Pr
     return new Blob([combined.buffer as ArrayBuffer], { type: 'audio/wav' });
   });
 }
+
+function encodeUtf16LeWithBom(str: string): Uint8Array {
+  const out = new Uint8Array(2 + str.length * 2);
+  out[0] = 0xff;
+  out[1] = 0xfe;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    out[2 + i * 2] = code & 0xff;
+    out[2 + i * 2 + 1] = (code >> 8) & 0xff;
+  }
+  return out;
+}
+
+function makeId3v2TextFrame(frameId: string, value: string): Uint8Array | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const textBytes = encodeUtf16LeWithBom(trimmed);
+  const payloadLen = 1 + textBytes.length;
+  const frame = new Uint8Array(10 + payloadLen);
+  frame.set(asciiBytes(frameId), 0);
+  writeU32BE(frame, 4, payloadLen);
+  // Flags = 0x00, 0x00; encoding = 0x01 (UTF-16 with BOM)
+  frame[10] = 0x01;
+  frame.set(textBytes, 11);
+  return frame;
+}
+
+function makeId3v2CommentFrame(comment: string): Uint8Array | null {
+  const trimmed = comment.trim();
+  if (!trimmed) return null;
+  const textBytes = encodeUtf16LeWithBom(trimmed);
+  // encoding(1) + lang('eng', 3) + empty short desc (BOM + UTF-16 null = 4) + textBytes
+  const payloadLen = 1 + 3 + 4 + textBytes.length;
+  const frame = new Uint8Array(10 + payloadLen);
+  frame.set(asciiBytes('COMM'), 0);
+  writeU32BE(frame, 4, payloadLen);
+  frame[10] = 0x01; // UTF-16 with BOM
+  frame.set(asciiBytes('eng'), 11);
+  frame[14] = 0xff;
+  frame[15] = 0xfe;
+  frame[16] = 0x00;
+  frame[17] = 0x00;
+  frame.set(textBytes, 18);
+  return frame;
+}
+
+/**
+ * Prepends a clean ID3v2.3 metadata header to freshly encoded MP3 audio chunks,
+ * carrying user-authored Title/Artist/Album/Year/Genre/Comment with zero AI source tags.
+ */
+export function prependMp3Id3Metadata(mp3Chunks: Uint8Array[], metadata: SongMetadata): Blob {
+  const frames: Uint8Array[] = [];
+  const pushText = (id: string, val: string) => {
+    const f = makeId3v2TextFrame(id, val);
+    if (f) frames.push(f);
+  };
+
+  const title = metadata.title.trim();
+  const artist = metadata.artist.trim();
+  const album = metadata.album.trim();
+  const year = metadata.year.trim();
+  const genre = metadata.genre.trim();
+  const comment = metadata.comment.trim();
+
+  pushText('TIT2', title);
+  pushText('TPE1', artist);
+  pushText('TPE2', artist);
+  pushText('TALB', album);
+  pushText('TYER', year);
+  pushText('TCON', genre);
+  pushText('TCOP', comment);
+  const commFrame = makeId3v2CommentFrame(comment);
+  if (commFrame) frames.push(commFrame);
+
+  if (frames.length > 0) {
+    pushText('TSSE', artist ? `${artist} Studio` : 'Photo Audio Spectrum Visualizer');
+  }
+
+  if (frames.length === 0) {
+    return new Blob(mp3Chunks as BlobPart[], { type: 'audio/mpeg' });
+  }
+
+  const body = concatBytes(frames);
+  const size = body.length;
+  const header = new Uint8Array(10);
+  header.set(asciiBytes('ID3'), 0);
+  header[3] = 0x03; // ID3v2.3
+  header[4] = 0x00;
+  header[5] = 0x00;
+  // Synchsafe 28-bit integer size
+  header[6] = (size >> 21) & 0x7f;
+  header[7] = (size >> 14) & 0x7f;
+  header[8] = (size >> 7) & 0x7f;
+  header[9] = size & 0x7f;
+
+  return new Blob([header as BlobPart, body as BlobPart, ...(mp3Chunks as BlobPart[])], {
+    type: 'audio/mpeg',
+  });
+}
+

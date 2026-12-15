@@ -3,7 +3,7 @@ import { ControlSidebar } from './components/ControlSidebar';
 import { TopBar } from './components/TopBar';
 import { TransportBar } from './components/TransportBar';
 import { VisualizerStage } from './components/VisualizerStage';
-import { createTrimmedAudioFile, exportCleanedAudioWav } from './engine/audioTrimmer';
+import { createTrimmedAudioFile, exportCleanedAudio } from './engine/audioTrimmer';
 import { PhotoSlideshowController } from './engine/beatDetector';
 import { detectClientHardware } from './engine/clientHardware';
 import { extractWaveformOverview, FFT_SIZE } from './engine/fft';
@@ -27,6 +27,7 @@ import {
   DEFAULT_TEXT_OVERLAY,
   type AudioTrimRange,
   type BackdropSettings,
+  type CleanAudioFormat,
   type ClientHardwareInfo,
   type ExportProgress,
   type ExportSettings,
@@ -82,7 +83,7 @@ export default function App() {
     initialProject?.trimRange ?? { start: 0, end: 0 }
   );
   const [isCuttingAudio, setIsCuttingAudio] = useState(false);
-  const [isExportingCleanWav, setIsExportingCleanWav] = useState(false);
+  const [exportingCleanFormat, setExportingCleanFormat] = useState<CleanAudioFormat | null>(null);
   const [clientHardware, setClientHardware] = useState<ClientHardwareInfo | null>(null);
 
   const [spectrum, setSpectrum] = useState<SpectrumSettings>(
@@ -752,36 +753,40 @@ export default function App() {
     }
   }, [activateAudioTrack, audio, isCuttingAudio, songMetadata, trimRange.end, trimRange.start]);
 
-  const handleDownloadCleanAudio = useCallback(async () => {
-    if (!audio || isExportingCleanWav) return;
-    setIsExportingCleanWav(true);
-    setNotice(null);
-    try {
-      const { blob, filename } = await exportCleanedAudioWav(
-        audio.file,
-        trimRange.start,
-        trimRange.end,
-        songMetadata,
-        exportSettings.audioFadeIn,
-        exportSettings.audioFadeOut
-      );
-      const url = URL.createObjectURL(blob);
-      triggerDirectUserDownload(url, filename);
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-    } catch {
-      setNotice('Gagal mengekspor audio bersih.');
-    } finally {
-      setIsExportingCleanWav(false);
-    }
-  }, [
-    audio,
-    exportSettings.audioFadeIn,
-    exportSettings.audioFadeOut,
-    isExportingCleanWav,
-    songMetadata,
-    trimRange.end,
-    trimRange.start,
-  ]);
+  const handleDownloadCleanAudio = useCallback(
+    async (format: CleanAudioFormat) => {
+      if (!audio || exportingCleanFormat !== null) return;
+      setExportingCleanFormat(format);
+      setNotice(null);
+      try {
+        const { blob, filename } = await exportCleanedAudio(
+          audio.file,
+          trimRange.start,
+          trimRange.end,
+          songMetadata,
+          format,
+          exportSettings.audioFadeIn,
+          exportSettings.audioFadeOut
+        );
+        const url = URL.createObjectURL(blob);
+        triggerDirectUserDownload(url, filename);
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } catch {
+        setNotice(`Gagal mengekspor audio bersih (${format.toUpperCase()}).`);
+      } finally {
+        setExportingCleanFormat(null);
+      }
+    },
+    [
+      audio,
+      exportSettings.audioFadeIn,
+      exportSettings.audioFadeOut,
+      exportingCleanFormat,
+      songMetadata,
+      trimRange.end,
+      trimRange.start,
+    ]
+  );
 
   const handleExportStylePreset = useCallback(() => {
     const preset: StylePresetFile = {
@@ -792,6 +797,8 @@ export default function App() {
       textOverlay,
       lyricsStyle: {
         position: lyrics.position,
+        positionX: lyrics.positionX,
+        positionY: lyrics.positionY,
         fontSize: lyrics.fontSize,
         color: lyrics.color,
         showBackdrop: lyrics.showBackdrop,
@@ -801,7 +808,17 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     triggerDirectUserDownload(url, 'preset-gaya-visualizer.json');
     setTimeout(() => URL.revokeObjectURL(url), 3000);
-  }, [backdrop, lyrics.color, lyrics.fontSize, lyrics.position, lyrics.showBackdrop, spectrum, textOverlay]);
+  }, [
+    backdrop,
+    lyrics.color,
+    lyrics.fontSize,
+    lyrics.position,
+    lyrics.positionX,
+    lyrics.positionY,
+    lyrics.showBackdrop,
+    spectrum,
+    textOverlay,
+  ]);
 
   const handlePresetFile = useCallback(
     async (file: File) => {
@@ -817,7 +834,15 @@ export default function App() {
         if (data.backdrop) setBackdrop({ ...DEFAULT_BACKDROP_SETTINGS, ...data.backdrop });
         if (data.textOverlay) setTextOverlay({ ...DEFAULT_TEXT_OVERLAY, ...data.textOverlay });
         if (data.lyricsStyle) {
-          setLyrics((prev) => ({ ...prev, ...data.lyricsStyle }));
+          const ls = data.lyricsStyle;
+          const fallbackY =
+            ls.position === 'top' ? 14 : ls.position === 'center' ? 50 : 86;
+          setLyrics((prev) => ({
+            ...prev,
+            ...ls,
+            positionX: typeof ls.positionX === 'number' ? ls.positionX : 50,
+            positionY: typeof ls.positionY === 'number' ? ls.positionY : fallbackY,
+          }));
         }
         setNotice(null);
       } catch {
@@ -1154,6 +1179,7 @@ export default function App() {
         {/* Left Dominant Preview Stage + Transport Bar */}
         <div className="flex-1 min-w-0 min-h-0 flex flex-col">
           <VisualizerStage
+            activeTab={activeTab}
             stageContainerRef={stageContainerRef}
             audioElRef={audioElRef}
             slideshowControllerRef={slideshowControllerRef}
@@ -1184,6 +1210,10 @@ export default function App() {
             onMoveSpectrumPosition={(positionX, positionY) => {
               recordHistoryPoint();
               setSpectrum((prev) => ({ ...prev, positionX, positionY }));
+            }}
+            onMoveLyricsPosition={(positionX, positionY, position = 'custom') => {
+              recordHistoryPoint();
+              setLyrics((prev) => ({ ...prev, position, positionX, positionY }));
             }}
             onTogglePlay={handleTogglePlay}
             onExitFullscreen={handleToggleFullscreen}
@@ -1224,7 +1254,7 @@ export default function App() {
           trimRange={trimRange}
           currentTime={currentTime}
           isCuttingAudio={isCuttingAudio}
-          isExportingCleanWav={isExportingCleanWav}
+          exportingCleanFormat={exportingCleanFormat}
           personalPhotos={personalPhotos}
           personalAudios={personalAudios}
           clientHardware={clientHardware}

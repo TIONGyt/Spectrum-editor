@@ -14,6 +14,7 @@ import {
 } from '../types/visualizer';
 import { applyAudioFades, sliceAudioBuffer } from './audioTrimmer';
 import { PhotoSlideshowController } from './beatDetector';
+import { engageDedicatedGpuSession } from './clientHardware';
 import { OfflineAudioAnalyzer } from './fft';
 import { injectMp4Metadata, readMp4Metadata } from './mp4Metadata';
 import { PeakTracker, renderVisualizerFrame, type RenderCanvasContext } from './visualizerRenderer';
@@ -87,10 +88,10 @@ async function findLocalH264Config(
         if (support.supported) {
           const accelLabel =
             hardwareAcceleration === 'prefer-hardware'
-              ? 'GPU Hardware H.264'
+              ? 'GPU Dedicated H.264 (Lokal)'
               : hardwareAcceleration === 'prefer-software'
-                ? 'CPU Software H.264'
-                : 'Lokal H.264';
+                ? 'CPU Software H.264 (Lokal)'
+                : 'GPU/Hardware H.264 (Lokal)';
           return { config, accelLabel };
         }
       } catch {
@@ -328,6 +329,31 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
           ? 6_000_000
           : 4_200_000;
 
+  // Engage dedicated discrete GPU session on dual-GPU laptops (e.g. Ryzen + NVIDIA GTX/RTX)
+  const releaseDedicatedGpu =
+    exportSettings.encoderMode !== 'cpu' ? await engageDedicatedGpuSession() : () => {};
+
+  // Request Screen Wake Lock so user laptops stay at full GPU clock during long local exports
+  let wakeLock: { release?: () => Promise<void> } | null = null;
+  try {
+    const navWake = navigator as Navigator & {
+      wakeLock?: { request?: (type: 'screen') => Promise<{ release?: () => Promise<void> }> };
+    };
+    if (navWake.wakeLock?.request) {
+      wakeLock = await navWake.wakeLock.request('screen');
+    }
+  } catch {
+    // Wake Lock unsupported or denied — safe to proceed
+  }
+
+  const releaseLocalResources = () => {
+    releaseDedicatedGpu();
+    if (wakeLock?.release) {
+      void wakeLock.release().catch(() => {});
+      wakeLock = null;
+    }
+  };
+
   // 2. Probe user's local computer GPU/CPU H.264 + AAC encoders
   const [videoSupport, audioSupport] = await Promise.all([
     findLocalH264Config(width, height, fps, bitrate, exportSettings.encoderMode),
@@ -335,6 +361,7 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
   ]);
 
   if (!videoSupport) {
+    releaseLocalResources();
     throw new Error(
       'Browser pada komputer Anda belum mendukung WebCodecs H.264 lokal. Gunakan Chrome, Edge, Brave, atau Safari versi terbaru.'
     );
@@ -373,12 +400,12 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
   });
   videoEncoder.configure(videoSupport.config);
 
-  // Prefer GPU-friendly OffscreenCanvas when available for faster WebCodecs frame handoff
+  // Prefer GPU-backed OffscreenCanvas (willReadFrequently: false) so frame handoff to GPU H.264 stays in VRAM
   let renderSurface: OffscreenCanvas | HTMLCanvasElement;
   let ctx: RenderCanvasContext | null = null;
   if (typeof OffscreenCanvas !== 'undefined') {
     const off = new OffscreenCanvas(width, height);
-    const offCtx = off.getContext('2d', { alpha: false });
+    const offCtx = off.getContext('2d', { alpha: false, willReadFrequently: false });
     if (offCtx) {
       renderSurface = off;
       ctx = offCtx;
@@ -387,16 +414,17 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
       domCanvas.width = width;
       domCanvas.height = height;
       renderSurface = domCanvas;
-      ctx = domCanvas.getContext('2d', { alpha: false });
+      ctx = domCanvas.getContext('2d', { alpha: false, willReadFrequently: false });
     }
   } else {
     const domCanvas = document.createElement('canvas');
     domCanvas.width = width;
     domCanvas.height = height;
     renderSurface = domCanvas;
-    ctx = domCanvas.getContext('2d', { alpha: false });
+    ctx = domCanvas.getContext('2d', { alpha: false, willReadFrequently: false });
   }
   if (!ctx) {
+    releaseLocalResources();
     throw new Error('Tidak dapat membuat kanvas render pada perangkat Anda.');
   }
 
@@ -548,5 +576,7 @@ export async function exportVisualizerToMp4(params: Mp4ExportParams): Promise<Mp
       // ignore
     }
     throw err;
+  } finally {
+    releaseLocalResources();
   }
 }
